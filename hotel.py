@@ -2620,6 +2620,62 @@ def backup_api():
     return jsonify(r)
 
 
+@app.route("/api/restore", methods=["POST"])
+@staff("admin")
+def restore_api():
+    """Prepares a backup zip to replace the current data at the next start. Checks it is a real Hotel Desk backup."""
+    import shutil
+    import sqlite3
+    import zipfile
+    f = request.files.get("file")
+    if not f:
+        raise Problem("no_file")
+    tmp = os.path.join(core.DATA, "restore_upload.zip")
+    f.save(tmp)
+    shutil.rmtree(core.RESTORE_DIR, ignore_errors=True)
+    try:
+        try:
+            z = zipfile.ZipFile(tmp)
+        except zipfile.BadZipFile:
+            raise Problem("not_a_backup")
+        with z:
+            names = z.namelist()
+            if "hotel.db" not in names:
+                raise Problem("not_a_backup")
+            os.makedirs(core.RESTORE_DIR, exist_ok=True)
+            root = os.path.realpath(core.RESTORE_DIR)
+            for n in names:
+                if n.endswith("/") or not (n == "hotel.db" or n.startswith("files/")):
+                    continue
+                dest = os.path.realpath(os.path.join(root, n))
+                if not dest.startswith(root + os.sep):          # a path that tries to leave the folder
+                    continue
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with z.open(n) as src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out)
+        con = sqlite3.connect(os.path.join(core.RESTORE_DIR, "hotel.db"))
+        try:
+            ok = con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            n_stays = con.execute("SELECT COUNT(*) FROM stays").fetchone()[0] if "stays" in tables else 0
+            last = con.execute("SELECT MAX(ts) FROM audit").fetchone()[0] if "audit" in tables else ""
+        except sqlite3.DatabaseError:
+            ok, tables = False, set()
+        finally:
+            con.close()
+        if not ok or not {"stays", "guests", "settings"} <= tables:
+            shutil.rmtree(core.RESTORE_DIR, ignore_errors=True)
+            raise Problem("not_a_backup")
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    with core.db(True) as con:
+        log(con, "restore_prepared", "data", None, f"{n_stays} stays, last action {last}")
+    return jsonify(ok=True, stays=n_stays, last=last or "", frozen=bool(getattr(sys, "frozen", False)))
+
+
 # ------------------------------------------------------------------ start
 
 def serve(host, prt):
@@ -2630,10 +2686,17 @@ def serve(host, prt):
 
 def main():
     core.ensure_dirs()
+    restored = None
+    try:
+        restored = core.apply_pending_restore()
+    except OSError as e:
+        print("restore failed:", e, flush=True)
     core.init_db()
     if getattr(sys, "frozen", False) or sys.stdout is None:
         sys.stdout = sys.stderr = open(os.path.join(core.DATA, "hotel.log"), "a", encoding="utf-8", buffering=1)
     print("--- start", APP_VERSION, time.strftime("%Y-%m-%d %H:%M:%S"), flush=True)
+    if restored:
+        print("backup restored; previous data kept in", restored, flush=True)
     app.secret_key = core.secret_key()
     s = core.get_settings()
     prt = port()

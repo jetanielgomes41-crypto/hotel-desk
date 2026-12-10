@@ -1042,8 +1042,20 @@ function setData(s) {
       ["keep_signatures_years", "Assinaturas e fotos de danos (anos)", "number"], ["keep_guest_years", "Dados do hóspede: anonimizar após a última estadia (anos)", "number"],
       ["keep_audit_years", "Registo de ações (anos)", "number"], ["backup_dir", "Pasta das cópias de segurança (disco encriptado, NAS)"],
       ["backup_keep", "Cópias a manter", "number"]]) + `<p class="muted">Última cópia: ${esc((s.backup_last || "—").replace("T", " "))}. Uma cópia por dia, automática, quando a pasta está definida.</p>
-      <div class="row" style="margin-top:10px"><button id="rt_now">${T("retention_now")}</button><button id="bk_now">${T("backup_now")}</button></div>`;
+      <div class="row" style="margin-top:10px"><button id="rt_now">${T("retention_now")}</button><button id="bk_now">${T("backup_now")}</button><label class="btn" style="margin:0">${T("restore")}<input type="file" accept=".zip" id="bk_rs" class="hide"></label></div>
+      <p class="muted" style="font-size:.85rem">${T("restore_help")}</p>`;
   wireSave();
+  $("bk_rs").onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    if (!confirm(T("restore_q"))) return;
+    const fd = new FormData(); fd.append("file", f);
+    try {
+      const r = await api("/api/restore", { form: fd });
+      const msg = T("restore_ready").replace("{n}", r.stays).replace("{d}", (r.last || "").replace("T", " ").slice(0, 16));
+      if (r.frozen && confirm(msg + "\n\n" + T("restart_now_q"))) { await api("/api/restart", { body: {} }); toast("…"); }
+      else alert(msg + "\n\n" + T("restore_close"));
+    } catch (err) { fail(err); }
+  };
   $("bk_now").onclick = async () => { try { const r = await api("/api/backup", { body: {} }); toast("✓ " + r.path); } catch (e) { fail(e); } };
   $("rt_now").onclick = async () => { try { const r = await api("/api/retention", { body: {} }); toast(Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · ")); } catch (e) { fail(e); } };
 }

@@ -136,6 +136,29 @@ def connect():
 
 
 _INIT_DONE = {"path": None}
+RESTORE_DIR = os.path.join(DATA, "restore_pending")
+
+
+def apply_pending_restore():
+    """Called at start, before the database is opened: a backup chosen in Settings replaces the current data.
+    The current data is moved aside to data/before_restore_<time>, never deleted."""
+    import shutil
+    new_db = os.path.join(RESTORE_DIR, "hotel.db")
+    if not os.path.exists(new_db):
+        return None
+    aside = os.path.join(DATA, "before_restore_" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(aside, exist_ok=True)
+    for n in ("hotel.db", "hotel.db-wal", "hotel.db-shm", "files"):
+        p = os.path.join(DATA, n)
+        if os.path.exists(p):
+            shutil.move(p, os.path.join(aside, n))
+    shutil.move(new_db, DB_PATH)
+    if os.path.isdir(os.path.join(RESTORE_DIR, "files")):
+        shutil.move(os.path.join(RESTORE_DIR, "files"), FILES)
+    shutil.rmtree(RESTORE_DIR, ignore_errors=True)
+    os.makedirs(FILES, exist_ok=True)
+    _INIT_DONE["path"] = None
+    return aside
 
 
 def init_db():

@@ -478,3 +478,29 @@ def test_paylink_with_fake_stripe(desk, monkeypatch):
     assert post(desk, f"/api/stays/{sid}/paylink", {"action": "check", "payment_id": pid}).json["paid"] is True
     p = [p for p in desk.get(f"/api/stays/{sid}").json["stay"]["payments"] if p["id"] == pid][0]
     assert p["status"] == "done" and p["amount_cents"] == 5000
+
+
+def test_restore_backup(desk, tmp_path):
+    import io, os, zipfile
+    post(desk, "/api/settings", {"backup_dir": str(tmp_path)})
+    zpath = post(desk, "/api/backup").json["path"]
+    before = len(desk.get("/api/stays").json["stays"])
+    # not a backup: refused, nothing prepared
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("hotel.db", b"not a database")
+        z.writestr("../../evil.txt", b"x")
+    bad.seek(0)
+    r = desk.post("/api/restore", headers=H, data={"file": (bad, "b.zip")})
+    assert r.status_code == 400 and r.json["error"] == "not_a_backup"
+    assert not os.path.exists(core.RESTORE_DIR)
+    # a real backup: checked, applied at the next start, old data kept aside
+    with open(zpath, "rb") as f:
+        r = desk.post("/api/restore", headers=H, data={"file": (io.BytesIO(f.read()), "b.zip")})
+    assert r.status_code == 200 and r.json["stays"] == before, r.json
+    post(desk, "/api/stays", {"arrival": TODAY.isoformat(), "departure": (TODAY + timedelta(days=1)).isoformat(),
+                              "guest": {"first_name": "After", "last_name": "Backup"}})
+    assert len(desk.get("/api/stays").json["stays"]) == before + 1
+    aside = core.apply_pending_restore()
+    assert aside and os.path.exists(os.path.join(aside, "hotel.db"))
+    assert len(desk.get("/api/stays").json["stays"]) == before
