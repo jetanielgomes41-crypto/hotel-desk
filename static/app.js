@@ -118,10 +118,22 @@ async function boot() {
 
 function shell() {
   $("app").innerHTML = `<div class="app"><nav class="side"><div class="brand">Hotel Desk<small>${esc(ST.s.hotel_name || "")} · V${window.HD_VERSION}</small></div>
-    ${VIEWS.filter(v => can(v[2])).map(v => `<button data-v="${v[0]}" class="${ST.view === v[0] ? "on" : ""}">${T(v[1])}<span id="badge_${v[0]}" class="pill hide"></span></button>`).join("")}
+    ${VIEWS.filter(v => can(v[2])).map((v, i) => `<button data-v="${v[0]}" class="${ST.view === v[0] ? "on" : ""} ${i >= 4 ? "more-only" : ""}"><span class="lbl">${T(v[1])}</span><span class="lbl-s">${T("nav_" + v[0])}</span><span id="badge_${v[0]}" class="pill hide"></span></button>`).join("")}
+    ${VIEWS.filter(v => can(v[2])).length > 4 ? `<button class="morebtn" id="morebtn"><span class="lbl">${T("more")}</span></button>` : ""}
     <div class="foot">${esc(ST.user.name)} · ${T(ST.user.role)}<br><a href="#" id="lo">${T("logout")}</a></div></nav>
     <main class="main" id="main"></main></div>`;
   document.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { ST.view = b.dataset.v; shell(); });
+  if ($("morebtn")) $("morebtn").onclick = () => {
+    const old = document.querySelector(".moresheet"); if (old) return old.remove();
+    const sh = document.createElement("div"); sh.className = "moresheet";
+    sh.innerHTML = VIEWS.filter(v => can(v[2])).slice(4).map(v => `<button data-mv="${v[0]}" class="${ST.view === v[0] ? "primary" : ""}">${T(v[1])}</button>`).join("")
+      + `<button id="mv_lo" class="ghost">${T("logout")}</button>`;
+    document.body.appendChild(sh);
+    sh.querySelectorAll("[data-mv]").forEach(b => b.onclick = () => { sh.remove(); ST.view = b.dataset.mv; shell(); });
+    $("mv_lo").onclick = async () => { sh.remove(); await api("/api/logout", { body: {} }); ST.user = null; showLogin(); };
+  };
+  // on a phone, a screen opened from "More" lights up the More button
+  if (VIEWS.filter(v => can(v[2])).findIndex(v => v[0] === ST.view) >= 4 && $("morebtn")) $("morebtn").classList.add("on");
   $("lo").onclick = async e => { e.preventDefault(); await api("/api/logout", { body: {} }); ST.user = null; showLogin(); };
   ({ today: viewToday, rooms: viewRooms, stays: viewStays, requests: viewRequests, siba: viewSiba, catalog: viewCatalog,
      reports: viewReports, settings: viewSettings }[ST.view] || viewToday)();
@@ -186,7 +198,7 @@ function setBadges(d) {
 }
 function stayTable(list) {
   if (!list.length) return `<div class="empty">—</div>`;
-  return `<table>${list.map(s => `<tr class="click" data-sid="${s.id}"><td><b>${esc(s.room || "—")}</b></td><td>${esc(s.guest || "")}<div class="muted">${esc(s.code)}</div></td>
+  return `<table>${list.map(s => `<tr class="click" data-sid="${s.id}"><td><b>${esc(s.room || "—")}</b></td><td class="w">${esc(s.guest || "")}<div class="muted">${esc(s.code)}</div></td>
     <td>${fmtDate(s.arrival)} → ${fmtDate(s.departure)}</td><td>${statusPill(s.status)}</td><td class="n">${s.balance && s.balance.due ? eur(s.balance.due) : ""}</td></tr>`).join("")}</table>`;
 }
 
@@ -311,7 +323,7 @@ function tabGuests(st, reload) {
       <label class="btn" style="margin:0">${T("photo")}<input type="file" accept="image/*" capture="environment" id="g_photo" class="hide"></label>
       <button id="g_mrz" class="ghost">MRZ</button></div>` : ""}
     <table><tr><th>${T("guest")}</th><th>${T("doc_type")}</th><th>${T("nationality")}</th><th>${T("birth_date")}</th><th></th></tr>
-    ${st.guests.map(g => `<tr class="click" data-g="${g.id}"><td><b>${esc(g.first_name || "")} ${esc(g.last_name || "")}</b> ${g.id === st.main_guest_id ? `<span class="pill">★</span>` : ""}${g.is_minor ? ` <span class="pill">&lt;18</span>` : ""}
+    ${st.guests.map(g => `<tr class="click" data-g="${g.id}"><td class="w"><b>${esc(g.first_name || "")} ${esc(g.last_name || "")}</b> ${g.id === st.main_guest_id ? `<span class="pill">★</span>` : ""}${g.is_minor ? ` <span class="pill">&lt;18</span>` : ""}
       ${g.siba_missing && g.siba_missing.length ? `<div class="warnc" style="font-size:12px">SIBA: ${g.siba_missing.map(T).join(", ")}</div>` : ""}</td>
       <td>${g.doc_type ? T(g.doc_type) : `<span class="red">—</span>`} ${esc(g.doc_number || "")} ${g.doc_source === "mrz" ? `<span class="pill ok">MRZ ✓</span>` : g.doc_source === "mrz_unchecked" ? `<span class="pill warn">MRZ ?</span>` : ""}
         ${g.doc_expiry && g.doc_expiry < new Date().toISOString().slice(0, 10) ? `<span class="pill red">${T("doc_expiry")}</span>` : ""}</td>
@@ -394,7 +406,7 @@ function tabCharges(st, reload) {
       <input id="c_qty" type="number" value="1" min="1" style="max-width:80px"><input id="c_desc" placeholder="${T("item")} (livre / free)" style="max-width:220px">
       <input id="c_price" placeholder="${T("price")}" style="max-width:110px"><button id="c_add">${T("add")}</button></div>` : ""}
     <table><tr><th>Data</th><th>${T("item")}</th><th class="n">${T("qty")}</th><th class="n">${T("price")}</th><th class="n">${T("vat")}</th><th class="n">Total</th><th></th></tr>
-    ${st.charges.map(c => `<tr class="${c.voided ? "void" : ""}"><td>${fmtDate(c.day)}</td><td>${esc(c.description)}${c.after_departure ? ` <span class="pill warn">após saída</span>` : ""}
+    ${st.charges.map(c => `<tr class="${c.voided ? "void" : ""}"><td>${fmtDate(c.day)}</td><td class="w">${esc(c.description)}${c.after_departure ? ` <span class="pill warn">após saída</span>` : ""}
       ${c.void_reason ? `<div class="muted" style="text-decoration:none">${esc(c.void_reason)}</div>` : ""}<div class="faint" style="font-size:11px">${esc(c.source || "")} ${esc(c.by_user || "")}</div></td>
       <td class="n">${c.qty}</td><td class="n">${eur(c.unit_cents)}</td><td class="n">${c.vat_rate}%</td><td class="n">${eur(Math.round(c.qty * c.unit_cents))}</td>
       <td class="n">${c.voided ? "" : `<button class="small ghost" data-void="${c.id}">${T("void")}</button>`}</td></tr>`).join("")}
@@ -463,11 +475,11 @@ async function checklistForm(sid, phase) {
   const bg = modal(`<div class="row between"><h2>${T(phase === "inspection" ? "inspection" : "checklist")}</h2><button class="ghost" data-close>✕</button></div>
     <p class="muted">${T("expected")} = o que deve estar no quarto (lista do check-in + o que foi levado durante a estadia).</p>
     <table class="cl"><tr class="clh"><th>${T("item")}</th><th class="n">${T("expected")}</th><th>${T("counted")}</th><th>${T("state")}</th><th>${T("notes")}</th></tr>
-    ${c.lines.map(l => `<tr data-l="${l.id}"><td>${esc(l.name)}<div class="faint">${T(l.category)} · ${eur(l.unit_cents)}</div></td><td class="n ex">${l.expected}</td>
+    ${c.lines.map(l => `<tr data-l="${l.id}"><td class="w">${esc(l.name)}<div class="faint">${T(l.category)} · ${eur(l.unit_cents)}</div></td><td class="n ex">${l.expected}</td>
       <td><div class="row" style="flex-wrap:nowrap"><button class="small" data-dn>−</button><input class="cnt" type="number" min="0" style="width:64px" value="${l.counted == null ? "" : l.counted}" placeholder="${l.expected}"><button class="small" data-up>+</button></div></td>
       <td><select class="stt"><option value="">—</option>${["ok", "missing", "damaged", "consumed"].map(s => `<option value="${s}" ${l.state === s ? "selected" : ""}>${T(s)}</option>`).join("")}</select></td>
       <td><input class="nt" placeholder="${T("notes")}" value="${esc(l.note || "")}"></td></tr>`).join("")}</table>
-    <div class="row end" style="margin-top:12px"><button id="cl_all" class="ghost">Tudo como previsto / all as expected</button><button id="cl_save">${T("save")}</button><button id="cl_close" class="primary">${T("close_list")}</button></div>`, true);
+    <div class="row end" style="margin-top:12px"><button id="cl_all" class="ghost">${T("all_expected")}</button><button id="cl_save">${T("save")}</button><button id="cl_close" class="primary">${T("close_list")}</button></div>`, true);
   bg.querySelectorAll("tr[data-l]").forEach(tr => {
     const inp = tr.querySelector(".cnt"), exp = Number(tr.querySelector(".ex").textContent);
     tr.querySelector("[data-dn]").onclick = () => inp.value = Math.max(0, (inp.value === "" ? exp : Number(inp.value)) - 1);
@@ -570,7 +582,7 @@ async function showToGuest(st) {
   if (can("admin")) { const d = await api("/api/devices").catch(() => ({ devices: [] })); displays = displays.concat(d.devices.filter(x => x.kind === "display" && x.active).map(x => ({ id: x.id, name: x.name }))); }
   const bg = modal(`<h2>${T("show_guest")}</h2><select id="sg_d">${displays.map(d => `<option value="${d.id}">${esc(d.name)}</option>`).join("")}</select>
     <p class="muted">No 2.º ecrã (HDMI, USB-C) abra <b>/display</b>; num tablet ligado como "${T("display")}" abre sozinho.</p>
-    <div class="row end"><button class="ghost" id="sg_open">Abrir janela /display</button><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="sg_go">${T("show_guest")}</button></div><div id="sg_state" class="muted"></div>`);
+    <div class="row end"><button class="ghost" id="sg_open">${T("open_display")}</button><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="sg_go">${T("show_guest")}</button></div><div id="sg_state" class="muted"></div>`);
   $("sg_open").onclick = async () => {
     if (window.pywebview && pywebview.api && pywebview.api.open_display) {
       const scr = await pywebview.api.screens(); await pywebview.api.open_display(scr.length > 1 ? 1 : 0);
@@ -593,8 +605,8 @@ async function viewRequests() {
   const r = await api("/api/requests").catch(fail); if (!r) return;
   $("main").innerHTML = `<div class="row between"><h1>${T("requests")}</h1><button class="primary" id="nr">${T("new_request")}</button></div>
     <table style="margin-top:10px"><tr><th>${T("room")}</th><th>${T("item")}</th><th class="n">${T("qty")}</th><th>${T("notes")}</th><th></th></tr>
-    ${r.requests.map(q => `<tr><td><b>${esc(q.room || "")}</b></td><td>${esc(nm(q) || "")} <span class="faint">${q.category ? T(q.category) : ""}</span></td><td class="n">${q.qty}</td>
-      <td>${esc(q.note || "")}<div class="faint">${fmtDate(q.created)} ${esc((q.created || "").slice(11, 16))}</div></td>
+    ${r.requests.map(q => `<tr><td><b>${esc(q.room || "")}</b></td><td class="w">${esc(nm(q) || "")} <span class="faint">${q.category ? T(q.category) : ""}</span></td><td class="n">${q.qty}</td>
+      <td class="w">${esc(q.note || "")}<div class="faint">${fmtDate(q.created)} ${esc((q.created || "").slice(11, 16))}</div></td>
       <td class="n">${q.status === "open" ? `<button class="primary small" data-done="${q.id}">${T("done")}</button><button class="ghost small" data-cx="${q.id}">✕</button>` : `<span class="pill ok">${esc(q.done_by || "")}</span>`}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">—</td></tr>`}</table>`;
   $("nr").onclick = async () => {
     const s = await api("/api/rooms"); const rooms = s.rooms.filter(x => x.stay);
@@ -645,7 +657,7 @@ async function viewCatalog() {
   $("main").innerHTML = `<div class="row between"><h1>${T("catalog")}</h1><div class="row">
       <button id="ct_exp">Excel ↓</button>${can("admin") ? `<label class="btn" style="margin:0">Excel ↑<input type="file" id="ct_imp" accept=".xlsx" class="hide"></label><button class="primary" id="ct_new">${T("add")}</button>` : ""}</div></div>
     ${r.categories.map(cat => `<h3>${T(cat)}</h3><table><tr><th>${T("item")}</th><th>EN</th><th class="n">${T("price")}</th><th class="n">${T("vat")}</th><th></th></tr>
-      ${r.items.filter(i => i.category === cat).map(i => `<tr class="click ${i.active ? "" : "void"}" data-i="${i.id}"><td>${esc(i.name_pt)}</td><td class="muted">${esc(i.name_en)}</td>
+      ${r.items.filter(i => i.category === cat).map(i => `<tr class="click ${i.active ? "" : "void"}" data-i="${i.id}"><td class="w">${esc(i.name_pt)}</td><td class="muted w">${esc(i.name_en)}</td>
         <td class="n">${eur(i.price_cents)}</td><td class="n">${i.vat_rate}%</td><td class="n">${i.guest_visible ? "" : `<span class="pill">interno</span>`}</td></tr>`).join("")}</table>`).join("")}`;
   $("ct_exp").onclick = () => getFile("/api/catalog/export", "HotelDesk_catalogo.xlsx").catch(fail);
   if (can("admin")) {
@@ -732,7 +744,7 @@ async function setRooms() {
     <button id="rt_new">${T("add")}</button>
     <h3>${T("rooms")}</h3><table><tr><th>N.º</th><th>Tipo</th><th>Piso</th><th>Fechadura (ID)</th><th></th></tr>${r.rooms.map(x => `<tr class="click" data-r="${x.id}"><td><b>${esc(x.number)}</b></td><td>${esc(x.type_name || "")}</td>
       <td>${esc(x.floor || "")}</td><td>${esc(x.lock_ref || "")}</td><td>${x.out_of_order ? `<span class="pill red">${T("out_of_order")}</span>` : ""}</td></tr>`).join("")}</table>
-    <div class="row"><button id="rm_new">${T("add")}</button><button id="rm_bulk" class="ghost">Vários quartos (101-110)</button></div>`;
+    <div class="row"><button id="rm_new">${T("add")}</button><button id="rm_bulk" class="ghost">${T("bulk_rooms")}</button></div>`;
   $("rt_new").onclick = () => typeForm({});
   document.querySelectorAll("[data-t]").forEach(tr => tr.onclick = () => typeForm(r.types.find(t => t.id === Number(tr.dataset.t))));
   $("rm_new").onclick = () => roomForm({});
@@ -823,7 +835,7 @@ function setData(s) {
       ["keep_signatures_years", "Assinaturas e fotos de danos (anos)", "number"], ["keep_guest_years", "Dados do hóspede: anonimizar após a última estadia (anos)", "number"],
       ["keep_audit_years", "Registo de ações (anos)", "number"], ["backup_dir", "Pasta das cópias de segurança (disco encriptado, NAS)"],
       ["backup_keep", "Cópias a manter", "number"]]) + `<p class="muted">Última cópia: ${esc((s.backup_last || "—").replace("T", " "))}. Uma cópia por dia, automática, quando a pasta está definida.</p>
-      <div class="row" style="margin-top:10px"><button id="rt_now">${T("retention_now")}</button><button id="bk_now">Cópia agora / Backup now</button></div>`;
+      <div class="row" style="margin-top:10px"><button id="rt_now">${T("retention_now")}</button><button id="bk_now">${T("backup_now")}</button></div>`;
   wireSave();
   $("bk_now").onclick = async () => { try { const r = await api("/api/backup", { body: {} }); toast("✓ " + r.path); } catch (e) { fail(e); } };
   $("rt_now").onclick = async () => { try { const r = await api("/api/retention", { body: {} }); toast(Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · ")); } catch (e) { fail(e); } };
@@ -848,7 +860,7 @@ async function installUpdate(file) {
 async function setProgram() {
   const u = await api("/api/update/status").catch(fail); if (!u) return;
   $("sb").innerHTML = `<p>Hotel Desk V${esc(u.version)} · build ${esc(u.build)}</p><p class="muted">Dados / data: ${esc(u.data)}</p>
-    <label class="btn">Instalar atualização (zip UPDATE) / Install an update<input type="file" accept=".zip" id="up_f" class="hide"></label>
+    <label class="btn">${T("install_update")}<input type="file" accept=".zip" id="up_f" class="hide"></label>
     <p class="muted">Também pode arrastar o zip para a janela. / You can also drop the zip on the window.</p>`;
   $("up_f").onchange = e => e.target.files[0] && installUpdate(e.target.files[0]);
 }
@@ -857,7 +869,7 @@ window.addEventListener("drop", e => { e.preventDefault(); const f = e.dataTrans
   if (f && /\.zip$/i.test(f.name) && ST.user && can("admin")) installUpdate(f); });
 async function setAudit() {
   const r = await api("/api/audit");
-  $("sb").innerHTML = `<table>${r.items.map(a => `<tr><td class="muted">${esc(a.ts.replace("T", " "))}</td><td>${esc(a.who)}</td><td>${esc(a.action)}</td><td>${esc(a.entity)} ${a.entity_id || ""}</td><td class="muted">${esc(a.detail || "")}</td><td class="faint">${esc(a.device || "")}</td></tr>`).join("")}</table>`;
+  $("sb").innerHTML = `<table>${r.items.map(a => `<tr><td class="muted">${esc(a.ts.replace("T", " "))}</td><td>${esc(a.who)}</td><td>${esc(a.action)}</td><td>${esc(a.entity)} ${a.entity_id || ""}</td><td class="muted w">${esc(a.detail || "")}</td><td class="faint">${esc(a.device || "")}</td></tr>`).join("")}</table>`;
 }
 
 start();

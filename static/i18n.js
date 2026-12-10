@@ -29,12 +29,14 @@ const I18N = {
     done: "Feito", new_request: "Novo pedido", qty: "Qtd", item: "Artigo", price: "Preço", vat: "IVA", category: "Categoria",
     minibar: "Minibar", amenity: "Equipamento do quarto", service: "Serviço", food: "Comida", damage: "Danos", fee: "Taxa",
     clean: "Limpo", inspected: "Verificado", out_of_order: "Fora de serviço", hk: "Limpeza",
-    devices: "Aparelhos", pair_new: "Ligar aparelho", users: "Utilizadores", data: "Dados e privacidade", hotel: "Hotel",
+    devices: "Aparelhos", pair_new: "Ligar aparelho", users: "Utilizadores", data: "Dados e privacidade", hotel: "Hotel", program: "Programa",
     locks: "Fechaduras", payments_set: "Pagamentos", hardware: "Leitores e ecrãs", audit: "Registo", retention_now: "Limpar agora",
     reception: "Receção", staff_phone: "Telemóvel do staff", kiosk: "Quiosque", display: "Ecrã do hóspede",
     admin: "Administrador", housekeeping: "Limpeza", role: "Função",
     setup_title: "Primeira configuração", setup_go: "Começar",
     room_types: "Tipos de quarto", standard_items: "Equipamento e minibar de cada quarto",
+    nav_today: "Hoje", nav_rooms: "Quartos", nav_stays: "Estadias", nav_requests: "Pedidos", more: "Mais", install_update: "Instalar atualização", bulk_rooms: "Vários quartos", all_expected: "Tudo como previsto",
+    backup_now: "Cópia agora", open_display: "Abrir ecrã do hóspede",
     fill_rest_q: "{n} linhas sem contagem. Contar como previsto (tudo no quarto)?", next: "Seguinte", occupancy: "Ocupação", nights_sold: "Noites vendidas", top_minibar: "Minibar mais consumido",
   },
   en: {
@@ -65,12 +67,14 @@ const I18N = {
     done: "Done", new_request: "New request", qty: "Qty", item: "Item", price: "Price", vat: "VAT", category: "Category",
     minibar: "Minibar", amenity: "Room equipment", service: "Service", food: "Food", damage: "Damage", fee: "Fee",
     clean: "Clean", inspected: "Inspected", out_of_order: "Out of order", hk: "Housekeeping",
-    devices: "Devices", pair_new: "Connect a device", users: "Users", data: "Data and privacy", hotel: "Hotel",
+    devices: "Devices", pair_new: "Connect a device", users: "Users", data: "Data and privacy", hotel: "Hotel", program: "Program",
     locks: "Door locks", payments_set: "Payments", hardware: "Readers and screens", audit: "Log", retention_now: "Clean up now",
     reception: "Reception", staff_phone: "Staff phone", kiosk: "Kiosk", display: "Guest display",
     admin: "Administrator", housekeeping: "Housekeeping", role: "Role",
     setup_title: "First setup", setup_go: "Start",
     room_types: "Room types", standard_items: "Equipment and minibar in each room",
+    nav_today: "Today", nav_rooms: "Rooms", nav_stays: "Stays", nav_requests: "Requests", more: "More", install_update: "Install an update", bulk_rooms: "Several rooms", all_expected: "All as expected",
+    backup_now: "Backup now", open_display: "Open guest screen",
     fill_rest_q: "{n} lines not counted. Count them as expected (all in the room)?", next: "Next", occupancy: "Occupancy", nights_sold: "Nights sold", top_minibar: "Top minibar items",
   },
 };
@@ -252,6 +256,13 @@ function printUrl(url) {
   f.onload = () => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { window.open(url, "_blank"); } };
   f.src = url;
 }
+
+// Every table sits in a box that scrolls sideways on narrow screens, so nothing pushes out of its card or window.
+new MutationObserver(() => {
+  document.querySelectorAll("table:not(.nowrap-table)").forEach(t => {
+    if (!t.parentElement.classList.contains("tablewrap")) { const w = document.createElement("div"); w.className = "tablewrap"; t.replaceWith(w); w.appendChild(t); }
+  });
+}).observe(document.documentElement, { childList: true, subtree: true });
 
 // Signature pad for touch screens and mouse
 function signaturePad(canvas) {

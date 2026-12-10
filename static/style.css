@@ -1,32 +1,40 @@
+/* Text and controls follow the size of the display: 14px on a 1280 laptop, about 16px on Full HD, 18px on QHD and up. */
+html { font-size: clamp(14px, 0.36vw + 9.4px, 18px); }
+@media (max-width: 760px) { html { font-size: 15px; } }
+/* Guest screens (kiosk, guest display) scale with the shorter side of the screen: big touch screens get big text. */
+html:has(body.kiosk) { font-size: clamp(14px, 1.15vmin + 5px, 26px); }
 :root {
   --red: #FF0000; --black: #000000; --glacier: #B8B8B8; --white: #FFFFFF; --shadow: #4D4D4D;
   --panel: #0d0d0d; --panel2: #161616; --line: #2a2a2a; --ok: #2ecc71; --warn: #ffb020;
   --tap: 44px;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--black); color: var(--white); font-family: Carlito, Calibri, Arial, sans-serif; font-size: 15px; line-height: 1.25; }
+html, body { margin: 0; background: var(--black); color: var(--white); font-family: Carlito, Calibri, Arial, sans-serif; line-height: 1.25; }
+body { font-size: 1rem; overflow-x: hidden; }
 h1, h2, .brand { font-family: "Prosto One", Calibri, sans-serif; font-weight: 400; margin: 0; }
 h3, h4, th, .sub, label.t { font-family: Catamaran, Calibri, sans-serif; font-weight: 700; }
-h1 { font-size: 24px; } h2 { font-size: 19px; margin-bottom: 10px; } h3 { font-size: 14px; margin: 14px 0 6px; text-transform: uppercase; letter-spacing: .04em; color: var(--glacier); }
+h1 { font-size: 1.6rem; } h2 { font-size: 1.267rem; margin-bottom: 10px; } h3 { font-size: 0.933rem; margin: 14px 0 6px; text-transform: uppercase; letter-spacing: .04em; color: var(--glacier); }
 a { color: var(--white); }
 .muted { color: var(--glacier); } .faint { color: var(--shadow); }
 .red { color: var(--red); } .okc { color: var(--ok); } .warnc { color: var(--warn); }
 button, .btn { font: inherit; font-family: Catamaran, Calibri, sans-serif; font-weight: 700; min-height: 36px; padding: 6px 14px;
   border-radius: 8px; border: 1px solid var(--shadow); background: var(--panel2); color: var(--white); cursor: pointer; }
+button, .btn, .pill, th, .tabs button { white-space: nowrap; }
+button, .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; text-decoration: none; }
 button:hover { border-color: var(--glacier); }
 button.primary { background: var(--red); border-color: var(--red); }
 button.primary:hover { filter: brightness(1.1); }
 button.ghost { background: transparent; }
-button.small { min-height: 28px; padding: 2px 10px; font-size: 13px; }
+button.small { min-height: 28px; padding: 2px 10px; font-size: 0.867rem; }
 button:disabled { opacity: .4; cursor: default; }
 input, select, textarea { font: inherit; background: #111; color: var(--white); border: 1px solid var(--shadow); border-radius: 6px;
   padding: 7px 9px; min-height: 36px; width: 100%; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--red); }
 input[type=checkbox] { width: 20px; height: 20px; min-height: 0; accent-color: var(--red); vertical-align: middle; }
-label { display: block; font-size: 13px; color: var(--glacier); margin: 6px 0 3px; }
-label.inline { display: flex; align-items: center; gap: 8px; color: var(--white); font-size: 15px; }
+label { display: block; font-size: 0.867rem; color: var(--glacier); margin: 6px 0 3px; }
+label.inline { display: flex; align-items: center; gap: 8px; color: var(--white); font-size: 1.0rem; }
 table { width: 100%; border-collapse: collapse; }
-th { text-align: left; font-size: 12px; color: var(--glacier); padding: 6px; border-bottom: 1px solid var(--line); }
+th { text-align: left; font-size: 0.8rem; color: var(--glacier); padding: 6px; border-bottom: 1px solid var(--line); }
 td { padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 tr.click { cursor: pointer; } tr.click:hover td { background: #111; }
 td.n, th.n { text-align: right; white-space: nowrap; }
@@ -37,10 +45,10 @@ td.n, th.n { text-align: right; white-space: nowrap; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .row.end { justify-content: flex-end; } .row.between { justify-content: space-between; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
-.pill { display: inline-block; padding: 1px 9px; border-radius: 99px; font-size: 12px; border: 1px solid var(--shadow); color: var(--glacier); white-space: nowrap; }
+.pill { display: inline-block; padding: 1px 9px; border-radius: 99px; font-size: 0.8rem; border: 1px solid var(--shadow); color: var(--glacier); white-space: nowrap; }
 .pill.red { border-color: var(--red); color: var(--red); } .pill.ok { border-color: var(--ok); color: var(--ok); }
 .pill.warn { border-color: var(--warn); color: var(--warn); } .pill.solid { background: var(--red); border-color: var(--red); color: #fff; }
-.stat { font-family: "Prosto One", sans-serif; font-size: 30px; }
+.stat { font-family: "Prosto One", sans-serif; font-size: 2.0rem; }
 #toasts { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 99; display: flex; flex-direction: column; gap: 6px; align-items: center; }
 body.phone #toasts { bottom: 80px; }
 .toast { background: #1b1b1b; border: 1px solid var(--shadow); padding: 10px 18px; border-radius: 10px; max-width: 90vw; }
@@ -53,7 +61,7 @@ body.phone #toasts { bottom: 80px; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 12px; flex-wrap: wrap; }
 .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--glacier); }
 .tabs button.on { color: var(--white); border-bottom-color: var(--red); }
-.code { font-family: "Prosto One", monospace; font-size: 34px; letter-spacing: .12em; }
+.code { font-family: "Prosto One", monospace; font-size: 2.267rem; letter-spacing: .12em; }
 .sig { background: #fff; border-radius: 8px; touch-action: none; width: 100%; height: 180px; display: block; }
 .empty { padding: 30px; text-align: center; color: var(--shadow); }
 .scanbar { border: 1px dashed var(--shadow); border-radius: 10px; padding: 10px; color: var(--glacier); }
@@ -62,15 +70,16 @@ body.phone #toasts { bottom: 80px; }
 /* desk layout */
 .app { display: grid; grid-template-columns: 210px 1fr; min-height: 100vh; }
 .side { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 10px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; }
-.side .brand { font-size: 18px; padding: 0 8px 14px; }
-.side .brand small { display: block; font-family: Carlito, sans-serif; font-size: 11px; color: var(--glacier); }
-.side button { text-align: left; border: none; background: none; color: var(--glacier); padding: 10px 12px; border-radius: 8px; display: flex; justify-content: space-between; }
+.side .brand { font-size: 1.2rem; padding: 0 8px 14px; }
+.side .brand small { display: block; font-family: Carlito, sans-serif; font-size: 0.733rem; color: var(--glacier); }
+.side button { text-align: left; border: none; background: none; color: var(--glacier); padding: 10px 12px; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; }
+.side button .pill { flex: 0 0 auto; }
 .side button.on { background: #1c1c1c; color: var(--white); box-shadow: inset 3px 0 0 var(--red); }
-.side .foot { margin-top: auto; font-size: 12px; color: var(--shadow); padding: 8px; }
+.side .foot { margin-top: auto; font-size: 0.8rem; color: var(--shadow); padding: 8px; }
 .main { padding: 18px 22px 80px; min-width: 0; }
 .rooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .room { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; cursor: pointer; min-height: 96px; }
-.room .num { font-family: "Prosto One", sans-serif; font-size: 22px; }
+.room .num { font-family: "Prosto One", sans-serif; font-size: 1.467rem; }
 .room.in { border-color: var(--red); } .room.dirty .num::after { content: " •"; color: var(--warn); }
 .room.ooo { opacity: .45; }
 
@@ -78,7 +87,7 @@ body.phone #toasts { bottom: 80px; }
 body.phone .app { grid-template-columns: 1fr; }
 body.phone .side { position: fixed; bottom: 0; top: auto; left: 0; right: 0; height: auto; flex-direction: row; padding: 4px; z-index: 40; border-right: none; border-top: 1px solid var(--line); overflow-x: auto; }
 body.phone .side .brand, body.phone .side .foot { display: none; }
-body.phone .side button { flex: 1; justify-content: center; min-height: 52px; font-size: 13px; padding: 4px; }
+body.phone .side button { flex: 1; justify-content: center; min-height: 52px; font-size: 0.867rem; padding: 4px; }
 body.phone .side button.on { box-shadow: inset 0 3px 0 var(--red); }
 body.phone .main { padding: 12px 12px 90px; }
 body.phone .g2, body.phone .g3, body.phone .g4 { grid-template-columns: 1fr; }
@@ -87,18 +96,18 @@ body.phone .rooms { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr))
 @media (max-width: 760px) { .g3, .g4 { grid-template-columns: 1fr 1fr; } }
 
 /* kiosk */
-body.kiosk { font-size: 22px; user-select: none; -webkit-user-select: none; }
-body.kiosk button { min-height: 72px; font-size: 24px; padding: 12px 28px; border-radius: 16px; }
-body.kiosk input { min-height: 64px; font-size: 26px; }
-body.kiosk label { font-size: 18px; }
+body.kiosk { font-size: 1.467rem; user-select: none; -webkit-user-select: none; }
+body.kiosk button { min-height: 72px; font-size: 1.6rem; padding: 12px 28px; border-radius: 16px; }
+body.kiosk input { min-height: 64px; font-size: 1.733rem; }
+body.kiosk label { font-size: 1.2rem; }
 .kwrap { max-width: 980px; margin: 0 auto; padding: 36px 28px; min-height: 100vh; display: flex; flex-direction: column; gap: 22px; }
 .khead { display: flex; justify-content: space-between; align-items: center; }
 .kbig { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
-body.kiosk .kbig button { min-height: 220px; font-size: 34px; }
+body.kiosk .kbig button { min-height: 220px; font-size: 2.267rem; }
 .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; max-width: 460px; }
-body .keypad button { min-height: 80px; font-size: 32px; }
-.langs button { min-height: 52px; font-size: 18px; padding: 6px 16px; }
-@media (max-width: 700px) { .kbig { grid-template-columns: 1fr; } body.kiosk { font-size: 18px; } }
+body .keypad button { min-height: 80px; font-size: 2.133rem; }
+.langs button { min-height: 52px; font-size: 1.2rem; padding: 6px 16px; }
+@media (max-width: 700px) { .kbig { grid-template-columns: 1fr; } body.kiosk { font-size: 1.2rem; } }
 
 /* room checklist on a phone: one card per item */
 body.phone table.cl .clh { display: none; }
@@ -107,3 +116,39 @@ body.phone table.cl td { border: none; padding: 0; }
 body.phone table.cl td:nth-child(4), body.phone table.cl td:nth-child(5) { grid-column: span 3; }
 body.phone .modal-bg { padding: 0; }
 body.phone .modal { border-radius: 0; min-height: 100vh; }
+
+/* Tables scroll sideways inside their box when the screen is narrow; nothing leaves the box. */
+.tablewrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.tablewrap > table { min-width: 100%; }
+/* Table cells stay on one line (the table scrolls inside its box if it is too wide); long text cells wrap between words. */
+td { white-space: nowrap; }
+td.w { white-space: normal; min-width: 11rem; overflow-wrap: normal; word-break: normal; }
+@media (max-width: 760px) { td.w { min-width: 9rem; } }
+@media (max-width: 980px) { .g2 { grid-template-columns: 1fr; } }
+td .pill, td button { flex-shrink: 0; }
+.grid > * { min-width: 0; }
+.card { min-width: 0; }
+input, select, textarea { min-width: 0; }
+
+/* Phone bottom bar: the 4 first screens plus "More". */
+body.phone .side { justify-content: space-around; overflow: visible; }
+body.phone .side button { flex: 1 1 0; min-width: 0; font-size: 0.8rem; padding: 4px 2px; flex-direction: column; gap: 2px; }
+body.phone .side button.more-only { display: none; }
+
+body.phone .side button .pill { font-size: 0.7rem; padding: 0 6px; }
+.side button .lbl-s { display: none; }
+body.phone .side button .lbl { display: none; }
+body.phone .side button .lbl-s { display: block; white-space: nowrap; }
+.side button.morebtn { display: none; }
+body.phone .side button.morebtn { display: flex; }
+.moresheet { position: fixed; left: 0; right: 0; bottom: 64px; background: var(--panel); border-top: 1px solid var(--shadow); z-index: 45; padding: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+/* kiosk header: hotel name, then the languages on one line; small language buttons */
+.khead { flex-wrap: wrap; gap: 0.8rem; }
+.khead h1 { flex: 1 1 14rem; min-width: 0; }
+body.kiosk .langs { flex-wrap: nowrap; gap: 0.4rem; }
+body.kiosk .langs button { min-height: 2.8rem; font-size: 1rem; padding: 0.3rem 0.9rem; border-radius: 10px; }
+body.kiosk input[type=checkbox] { width: 1.5em; height: 1.5em; flex: 0 0 auto; }
+body.kiosk label.inline { font-size: 1.1rem; gap: 0.8rem; padding: 0.4rem 0; }
+body.kiosk .kwrap { max-width: min(1100px, 94vw); }
+@media (orientation: portrait) { body.kiosk .kwrap { padding-top: 6vh; } }

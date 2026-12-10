@@ -3,6 +3,15 @@
 Each version says how to install it. The UPDATE zip works on a computer that already has the program; the Setup
 file installs or updates.
 
+## V0.1.1
+Main: neat layout on every screen size
+- Text and controls follow the size of the display: 14 px on a 1280 laptop, about 16 px on Full HD, 18 px on QHD; the kiosk and guest screen scale with the touch screen
+- Buttons, tabs and labels stay on one line; tables scroll inside their own box on narrow screens instead of squeezing the text
+- Phones get a bottom bar with 4 screens and "More" for the rest
+- Kiosk header, language buttons and checkboxes sized for touch screens of any size
+- The window always opens maximized and never larger than the screen it is on
+- Every build now opens all screens at 10 display sizes (laptop to QHD, tablet, phone, portrait kiosk) and stops if anything wraps, overlaps, is cut or leaves its box
+
 ## V0.1.0
 Main: first build
 - One program on the reception computer; phones, tablets, the kiosk and the guest screen open it over the hotel network after pairing with a 6-digit code

@@ -27,7 +27,7 @@ import mrz
 import payments
 import siba
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 
 app = Flask(__name__, template_folder=os.path.join(core.RES_DIR, "templates"), static_folder=None)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=40 * 1024 * 1024,
@@ -2400,8 +2400,24 @@ def main():
 
     try:
         import webview
-        webview.create_window(f"Hotel Desk V{APP_VERSION} by Eiger Visuals", url, width=1366, height=860, maximized=True,
-                              min_size=(1000, 640), background_color="#000000", js_api=DeskApi())
+        # Always maximized on the screen it opens on, whatever its size. The smallest size it can be dragged to is
+        # taken from that screen, so the window never ends up bigger than a small display.
+        sw, sh = 1366, 768
+        try:
+            scr = webview.screens[0]
+            sw, sh = int(scr.width), int(scr.height)
+        except Exception:
+            pass
+        win = webview.create_window(f"Hotel Desk V{APP_VERSION} by Eiger Visuals", url, width=min(1366, sw), height=min(860, sh),
+                                    maximized=True, min_size=(min(900, sw - 40), min(600, sh - 80)),
+                                    background_color="#000000", js_api=DeskApi())
+
+        def _maximize():
+            try:
+                win.maximize()
+            except Exception:
+                pass
+        win.events.shown += _maximize
         webview.start(gui="edgechromium" if os.name == "nt" else None)
     except Exception as e:
         print("own window not available:", repr(e), flush=True)
