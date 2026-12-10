@@ -319,6 +319,13 @@ def test_housekeeping_sees_no_guest_data(desk):
     assert d["siba_due"] == [] and d["key_errors"] == [] and "arrivals" in d
     assert phone.get("/api/guests?q=a", environ_base=env).status_code == 403
     assert phone.get("/api/siba", environ_base=env).status_code == 403
+    import io
+    with core.db() as con:
+        sid = con.execute("SELECT s.id FROM stays s JOIN guests g ON g.id = s.main_guest_id ORDER BY s.id DESC").fetchone()[0]
+    ok = phone.post(f"/api/stays/{sid}/file", headers=H, environ_base=env, data={"kind": "damage", "file": (io.BytesIO(b"img"), "d.jpg")})
+    assert ok.status_code == 200, ok.json                                        # damage photo from the room: allowed
+    no = phone.post(f"/api/stays/{sid}/file", headers=H, environ_base=env, data={"kind": "doc_front", "file": (io.BytesIO(b"img"), "p.jpg")})
+    assert no.status_code == 403                                                  # documents: reception only
 
 
 def test_update_zip(desk):

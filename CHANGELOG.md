@@ -7,6 +7,7 @@ file installs or updates.
 Main: planning, payments made clear, passport chip, full reports
 Connecting a phone or tablet: a QR code on the reception screen opens the page with the code already filled in.
 The Setup offers to open the program by itself when Windows starts.
+Room check: damage photos can be taken from the phone in the room; they show in the stay.
 Install with the Setup (new libraries for the chip reader and QR codes); the UPDATE zip works but leaves those two off.
 - Requests fixed: one form with a searchable list of occupied rooms and of items, quantity buttons and a note; a clear message when no guest is in the hotel
 - SIBA from the booking on: a foreign guest appears as "Previsto" as soon as he is on a booking and becomes "Por enviar" at check-in, with the deadline; Portuguese guests never appear; cancelled bookings drop out. Nationality, document country and residence are picked from a list of all countries by name

@@ -1102,12 +1102,15 @@ def stay_remove_guest(sid, gid):
 
 
 @app.route("/api/stays/<int:sid>/file", methods=["POST"])
-@staff("reception")
+@staff("housekeeping")
 def stay_file(sid):
-    """Scan or photo of an ID (only with the guest's consent), a damage photo, a signature."""
+    """Scan or photo of an ID (only with the guest's consent), a damage photo, a signature.
+    Housekeeping may add damage photos only (taken in the room during the room check)."""
     kind = request.form.get("kind", "")
     if kind not in ("doc_front", "doc_back", "damage", "signature", "other"):
         raise Problem("bad_kind")
+    if kind != "damage" and ROLES.get(g.user["role"], 0) < ROLES["reception"]:
+        return err("not_allowed", 403)
     f = request.files.get("file")
     if not f:
         raise Problem("no_file")

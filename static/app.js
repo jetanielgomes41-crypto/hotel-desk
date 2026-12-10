@@ -564,6 +564,7 @@ function tabChecklist(st, reload) {
   $("s_body").innerHTML = `${st.checklists.map(c => `<div class="card" style="margin-bottom:10px"><div class="row between"><b>${T(c.phase === "inspection" ? "inspection" : c.phase)}</b>
       <span class="muted">${fmtDate(c.created)} · ${esc(c.by_user || "")} ${c.closed ? "✓" : ""}</span></div>
       <table>${c.lines.map(l => `<tr><td>${esc(l.name)}</td><td class="n">${l.expected}</td><td class="n">${l.counted == null ? "—" : l.counted}</td><td>${l.state ? T(l.state) : ""} ${esc(l.note || "")}</td></tr>`).join("")}</table></div>`).join("") || `<div class="empty">—</div>`}
+    ${(st.files || []).filter(f => f.kind === "damage" && !f.purged).length ? `<div class="card" style="margin-bottom:10px"><b>${T("damage_photos")}</b><div class="row" style="margin-top:8px">${st.files.filter(f => f.kind === "damage" && !f.purged).map(f => `<a href="/api/files/${f.id}" target="_blank"><img src="/api/files/${f.id}" alt="" style="height:90px;border-radius:6px"></a>`).join("")}</div></div>` : ""}
     <div class="row">${phases.map(p => `<button class="primary" data-ph="${p}">${T(p === "inspection" ? "inspection" : "checklist")}</button>`).join("")}</div>`;
   document.querySelectorAll("[data-ph]").forEach(b => b.onclick = () => checklistForm(st.id, b.dataset.ph));
 }
@@ -578,7 +579,17 @@ async function checklistForm(sid, phase) {
       <td><div class="row" style="flex-wrap:nowrap"><button class="small" data-dn>−</button><input class="cnt" type="number" min="0" style="width:64px" value="${l.counted == null ? "" : l.counted}" placeholder="${l.expected}"><button class="small" data-up>+</button></div></td>
       <td><select class="stt"><option value="">—</option>${["ok", "missing", "damaged", "consumed"].map(s => `<option value="${s}" ${l.state === s ? "selected" : ""}>${T(s)}</option>`).join("")}</select></td>
       <td><input class="nt" placeholder="${T("notes")}" value="${esc(l.note || "")}"></td></tr>`).join("")}</table>
+    <div class="row" style="margin-top:12px"><label class="btn" style="margin:0">${T("damage_photo")}<input type="file" accept="image/*" capture="environment" id="cl_ph" class="hide" multiple></label>
+      <span class="muted" id="cl_phn"></span></div>
     <div class="row end" style="margin-top:12px"><button id="cl_all" class="ghost">${T("all_expected")}</button><button id="cl_save">${T("save")}</button><button id="cl_close" class="primary">${T("close_list")}</button></div>`, true);
+  let nph = 0;
+  $("cl_ph").onchange = async e => {
+    for (const f of e.target.files) {
+      const fd = new FormData(); fd.append("kind", "damage"); fd.append("file", f);
+      try { await api(`/api/stays/${sid}/file`, { form: fd }); nph++; $("cl_phn").textContent = `✓ ${nph}`; } catch (err) { fail(err); }
+    }
+    e.target.value = "";
+  };
   bg.querySelectorAll("tr[data-l]").forEach(tr => {
     const inp = tr.querySelector(".cnt"), exp = Number(tr.querySelector(".ex").textContent);
     tr.querySelector("[data-dn]").onclick = () => inp.value = Math.max(0, (inp.value === "" ? exp : Number(inp.value)) - 1);
