@@ -1351,7 +1351,10 @@ def paylink(sid):
 @app.route("/api/qr.svg")
 def qr_svg():
     """QR code of a text (payment link, booking code), drawn here so nothing leaves the hotel."""
-    import segno
+    try:
+        import segno
+    except ImportError:                      # an UPDATE zip over a program built before V0.2.0: the Setup brings segno
+        raise Problem("needs_setup", 501)
     t = (request.args.get("t") or "")[:600]
     if not t:
         abort(400)
@@ -2447,7 +2450,7 @@ def display_answer():
 
 # ------------------------------------------------------------------ program updates (UPDATE zip, like the other programs)
 
-UPDATE_FILES = ("core.py", "mrz.py", "hardware.py", "locks.py", "payments.py", "siba.py", "hotel.py", "BUILD.txt")
+UPDATE_FILES = ("core.py", "countries_iso.py", "mrz.py", "hardware.py", "locks.py", "payments.py", "siba.py", "emrtd.py", "hotel.py", "BUILD.txt")
 
 
 def current_build():

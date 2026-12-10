@@ -5,6 +5,7 @@ file installs or updates.
 
 ## V0.2.0
 Main: planning, payments made clear, passport chip, full reports
+Install with the Setup (new libraries for the chip reader and QR codes); the UPDATE zip works but leaves those two off.
 - Requests fixed: one form with a searchable list of occupied rooms and of items, quantity buttons and a note; a clear message when no guest is in the hotel
 - SIBA from the booking on: a foreign guest appears as "Previsto" as soon as he is on a booking and becomes "Por enviar" at check-in, with the deadline; Portuguese guests never appear; cancelled bookings drop out. Nationality, document country and residence are picked from a list of all countries by name
 - Payments tab rebuilt: Receive payment (card on the bank terminal, cash, MB WAY, Multibanco, transfer, each with short instructions), Card guarantee with the 3 terminal steps, Refund, and an MB WAY / Multibanco / card payment link shown as a QR code (Stripe)
