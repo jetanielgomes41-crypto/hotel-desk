@@ -19,6 +19,7 @@ DefaultDirName={localappdata}\Programs\HotelDesk
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
+DisableWelcomePage=yes
 UsePreviousAppDir=no
 PrivilegesRequired=lowest
 OutputDir=..\dist_setup
@@ -40,12 +41,22 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
+[CustomMessages]
+pt.StartWithWindows=Abrir o Hotel Desk sozinho quando o Windows arranca (recomendado no computador da receção)
+en.StartWithWindows=Open Hotel Desk by itself when Windows starts (recommended on the reception computer)
+fr.StartWithWindows=Ouvrir Hotel Desk au démarrage de Windows (recommandé sur l'ordinateur de la réception)
+es.StartWithWindows=Abrir Hotel Desk al iniciar Windows (recomendado en el ordenador de recepción)
+
+[Tasks]
+Name: "startup"; Description: "{cm:StartWithWindows}"
+
 [InstallDelete]
 ; the program's own libraries are replaced whole, so nothing of an older version stays behind
 Type: filesandordirs; Name: "{app}\_internal"
 ; one shortcut of each, named with the version (an older one is replaced; one pinned to the taskbar is left alone)
 Type: files; Name: "{userdesktop}\Hotel Desk*.lnk"
 Type: files; Name: "{userprograms}\Hotel Desk*.lnk"
+Type: files; Name: "{userstartup}\Hotel Desk*.lnk"
 
 [Files]
 Source: "..\dist\HotelDesk\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -53,6 +64,8 @@ Source: "..\dist\HotelDesk\*"; DestDir: "{app}"; Flags: ignoreversion recursesub
 [Icons]
 Name: "{userdesktop}\Hotel Desk V{#AppVer}"; Filename: "{app}\HotelDesk.exe"; WorkingDir: "{app}"; Comment: "Hotel Desk V{#AppVer} by Eiger Visuals"
 Name: "{userprograms}\Hotel Desk V{#AppVer}"; Filename: "{app}\HotelDesk.exe"; WorkingDir: "{app}"; Comment: "Hotel Desk V{#AppVer} by Eiger Visuals"
+
+Name: "{userstartup}\Hotel Desk"; Filename: "{app}\HotelDesk.exe"; WorkingDir: "{app}"; Tasks: startup
 
 [Run]
 Filename: "{app}\HotelDesk.exe"; Description: "{cm:LaunchProgram,Hotel Desk}"; Flags: nowait postinstall skipifsilent
