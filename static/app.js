@@ -410,7 +410,13 @@ function guestForm(st, g, reload) {
       <label class="btn" style="margin:0">Verso / back<input type="file" accept="image/*,application/pdf" capture="environment" data-kind="doc_back" class="hide"></label>
       ${(g.files || []).filter(x => !x.purged).map(x => `<a class="btn" target="_blank" href="/api/files/${x.id}">${esc(x.kind)}</a>`).join("")}</div>
       <p class="muted" style="font-size:12px">Cópia só com autorização do hóspede; apagada ${ST.s.keep_doc_scans_days || 30} dias após a saída.</p>` : ""}
+    ${g.id && can("admin") ? `<div class="row" style="margin-top:8px"><button class="small ghost" id="gf_exp">${T("gdpr_export")}</button><button class="small ghost" id="gf_del">${T("gdpr_erase")}</button></div>` : ""}
     <div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="gf_go">${T("save")}</button></div>`);
+  if ($("gf_exp")) $("gf_exp").onclick = () => getFile(`/api/guests/${g.id}/export`, `guest_${g.id}.json`).catch(fail);
+  if ($("gf_del")) $("gf_del").onclick = async () => {
+    const reason = prompt(T("gdpr_erase_q")); if (reason === null) return;
+    try { await api(`/api/guests/${g.id}/erase`, { body: { reason } }); bg.remove(); toast("✓"); reload(); } catch (e) { fail(e); }
+  };
   bg.querySelectorAll("input[data-kind]").forEach(inp => inp.onchange = async () => {
     const file = inp.files[0]; if (!file) return;
     const fd = new FormData(); fd.append("file", file); fd.append("kind", inp.dataset.kind); fd.append("guest_id", g.id);
