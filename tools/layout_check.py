@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 import mrz  # noqa: E402
 
-SIZES = {  # name: (width, height, kind)
+SIZES_ALL = {  # name: (width, height, kind)
     "laptop-1280x720": (1280, 720, "desk"),
     "laptop-1366x768": (1366, 768, "desk"),
     "fullhd-1920x1080": (1920, 1080, "desk"),
@@ -36,6 +36,7 @@ SIZES = {  # name: (width, height, kind)
     "phone-small-360x640": (360, 640, "phone"),
     "kiosk-portrait-1080x1920": (1080, 1920, "touch"),
 }
+SIZES = {k: v for k, v in SIZES_ALL.items() if not os.environ.get("HD_SIZES") or k in os.environ["HD_SIZES"].split(",")}
 
 CHECK_JS = r"""
 () => {
@@ -217,6 +218,11 @@ async def run(shots):
                     await pg.evaluate(f"ST.view = 'settings'; SET_TAB = '{tab}'; shell()")
                     await pg.wait_for_timeout(350)
                     await check(f"settings-{tab}")
+                await pg.evaluate("ST.view = 'settings'; SET_TAB = 'devices'; shell()")
+                await pg.wait_for_selector("#dv_go")
+                await pg.click("#dv_go")
+                await pg.wait_for_selector(".pairbox img")
+                await check("settings-devices-code")
                 for tab in ["guests", "charges", "payments", "checklist", "keys", "data"]:
                     await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); openStay({sid}, '{tab}')")
                     await pg.wait_for_selector("#s_body")

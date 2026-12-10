@@ -18,5 +18,7 @@ document.getElementById("go").onclick = async () => {
     location.href = "/";
   } catch (e) { document.getElementById("msg").textContent = "Código errado ou caducado / Wrong or expired code"; }
 };
+const pre = (new URLSearchParams(location.search).get("c") || "").replace(/\D/g, "").slice(0, 6);
+if (pre) document.getElementById("code").value = pre;     // opened from the QR code on the reception screen
 document.getElementById("code").addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("go").click(); });
 </script></body></html>

@@ -1001,7 +1001,10 @@ async function setDevices(s) {
     <h3>Rede</h3>${fields(s, [["lan_enabled", "Aceitar aparelhos da rede local (reiniciar o programa)", "check"], ["port", "Porta", "number"]])}`;
   wireSave();
   $("dv_go").onclick = async () => { try { const x = await api("/api/devices", { body: { kind: $("dv_k").value, name: $("dv_n").value } });
-    $("dv_code").innerHTML = `<div class="card" style="margin-top:10px">No aparelho abra <b>${esc(x.url)}</b> e escreva:<div class="code">${esc(x.code)}</div><span class="muted">Válido 10 minutos.</span></div>`; } catch (e) { fail(e); } };
+    const full = `${x.url}?c=${x.code}`;
+    $("dv_code").innerHTML = `<div class="card pairbox" style="margin-top:10px"><div><p>${T("pair_qr_help")}</p>
+      <p class="muted">${T("pair_type_help")} <b>${esc(x.url)}</b></p><div class="code">${esc(x.code)}</div><span class="muted">${T("pair_valid")}</span></div>
+      <img src="/api/qr.svg?t=${encodeURIComponent(full)}" alt="" onerror="this.remove()"></div>`; } catch (e) { fail(e); } };
   document.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { if (!confirm(T("remove") + "?")) return; await api(`/api/devices/${b.dataset.rm}`, { method: "DELETE" }).catch(fail); setDevices(s); });
 }
 function setLocks(s) {
