@@ -18,6 +18,7 @@ if getattr(sys, "frozen", False):
                                "Programs", "HotelDesk")
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
+APP_DIR = os.environ.get("HOTEL_DESK_HOME") or APP_DIR      # same place as core.APP_DIR
 UPDATE_DIR = os.path.join(APP_DIR, "update")
 MODULES = ("core", "mrz", "hardware", "locks", "payments", "siba", "hotel")       # load order: each one may import the ones before
 
