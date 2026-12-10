@@ -29,6 +29,16 @@ function fail(e) {
 }
 const can = role => ({ admin: 3, reception: 2, housekeeping: 1 }[ST.user && ST.user.role] || 0) >= ({ admin: 3, reception: 2, housekeeping: 1 }[role]);
 const nm = it => it ? (it["name_" + LANG] || it.name_en || it.name_pt) : "";
+// Countries by name (in the screen's language), the most common ones first; the value saved is the ISO code.
+const TOP_COUNTRIES = ["PRT", "ESP", "FRA", "GBR", "DEU", "CHE", "BRA", "ITA", "NLD", "BEL", "USA", "IRL"];
+function countryName(code) { const c = COUNTRIES.find(x => x[0] === code); if (!c) return code || ""; return c[{ pt: 2, en: 3, fr: 4, es: 5 }[LANG] || 3]; }
+function countryOptions(sel) {
+  const col = { pt: 2, en: 3, fr: 4, es: 5 }[LANG] || 3;
+  const top = TOP_COUNTRIES.map(c => COUNTRIES.find(x => x[0] === c)).filter(Boolean);
+  const rest = COUNTRIES.filter(x => !TOP_COUNTRIES.includes(x[0])).sort((a, b) => a[col].localeCompare(b[col]));
+  const opt = x => `<option value="${x[0]}" ${x[0] === sel ? "selected" : ""}>${esc(x[col])}</option>`;
+  return `<option value="">—</option>` + top.map(opt).join("") + `<option disabled>──────────</option>` + rest.map(opt).join("");
+}
 const statusPill = s => `<span class="pill ${{ in: "solid", booked: "", out: "ok", cancelled: "", noshow: "warn" }[s] || ""}">${esc({ in: T("inhouse"), booked: T("arrival"), out: T("checkout"), cancelled: T("cancel_booking"), noshow: T("no_show") }[s] || s)}</span>`;
 
 // ------------------------------------------------------------------ start, setup, login
@@ -103,7 +113,7 @@ function armLock() {
 
 // ------------------------------------------------------------------ shell
 const VIEWS = [
-  ["today", "today", "reception"], ["rooms", "rooms", "housekeeping"], ["stays", "stays", "reception"],
+  ["today", "today", "reception"], ["planning", "planning", "reception"], ["rooms", "rooms", "housekeeping"], ["stays", "stays", "reception"],
   ["requests", "requests", "housekeeping"], ["siba", "siba", "reception"], ["catalog", "catalog", "reception"],
   ["reports", "reports", "admin"], ["settings", "settings", "admin"]];
 
@@ -135,7 +145,7 @@ function shell() {
   // on a phone, a screen opened from "More" lights up the More button
   if (VIEWS.filter(v => can(v[2])).findIndex(v => v[0] === ST.view) >= 4 && $("morebtn")) $("morebtn").classList.add("on");
   $("lo").onclick = async e => { e.preventDefault(); await api("/api/logout", { body: {} }); ST.user = null; showLogin(); };
-  ({ today: viewToday, rooms: viewRooms, stays: viewStays, requests: viewRequests, siba: viewSiba, catalog: viewCatalog,
+  ({ today: viewToday, planning: viewPlanning, rooms: viewRooms, stays: viewStays, requests: viewRequests, siba: viewSiba, catalog: viewCatalog,
      reports: viewReports, settings: viewSettings }[ST.view] || viewToday)();
 }
 
@@ -254,16 +264,18 @@ function roomOptions(sel) {
   return `<option value="">—</option>` + ST.rooms.map(r => `<option value="${r.id}" ${r.id === sel ? "selected" : ""}>${esc(r.number)} · ${esc(r.type_name || "")}</option>`).join("");
 }
 
-function bookingForm(st) {
-  const today = new Date().toISOString().slice(0, 10);
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+function bookingForm(st, pre) {
+  pre = pre || {};
+  const today = pre.arrival || new Date().toISOString().slice(0, 10);
+  const tomorrow = (() => { const d = new Date(today + "T12:00:00"); d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10); })();
   const bg = modal(`<div class="row between"><h2>${st ? T("edit") + " " + esc(st.code) : T("new_booking")}</h2><button class="ghost" data-close>✕</button></div>
     <div class="grid g2">
       ${st ? "" : `<div><label>${T("first_name")}</label><input id="b_fn"></div><div><label>${T("last_name")}</label><input id="b_ln"></div>
-      <div><label>${T("email")}</label><input id="b_em"></div><div><label>${T("phone")}</label><input id="b_ph"></div>`}
+      <div><label>${T("email")}</label><input id="b_em"></div><div><label>${T("phone")}</label><input id="b_ph"></div>
+      <div><label>${T("nationality")}</label><select id="b_nat">${countryOptions("")}</select></div>`}
       <div><label>${T("arrival")}</label><input type="date" id="b_a" value="${st ? st.arrival : today}"></div>
       <div><label>${T("departure")}</label><input type="date" id="b_d" value="${st ? st.departure : tomorrow}"></div>
-      <div><label>${T("room")}</label><select id="b_r">${roomOptions(st && st.room_id)}</select></div>
+      <div><label>${T("room")}</label><select id="b_r">${roomOptions(st ? st.room_id : pre.room_id)}</select></div>
       <div><label>${T("rate")}</label><input id="b_rate" placeholder="auto" value="${st ? (st.rate_cents / 100).toFixed(2).replace(".", ",") : ""}"></div>
       <div><label>${T("adults")}</label><input type="number" id="b_ad" min="1" value="${st ? st.adults : 2}"></div>
       <div><label>${T("children")}</label><input type="number" id="b_ch" min="0" value="${st ? st.children : 0}"></div>
@@ -273,8 +285,8 @@ function bookingForm(st) {
   $("b_go").onclick = async () => {
     const body = { id: st && st.id, arrival: $("b_a").value, departure: $("b_d").value, room_id: $("b_r").value || null, rate: $("b_rate").value,
       adults: $("b_ad").value, children: $("b_ch").value, source: $("b_src").value, notes: $("b_no").value };
-    if (!st) body.guest = { first_name: $("b_fn").value, last_name: $("b_ln").value, email: $("b_em").value, phone: $("b_ph").value };
-    try { const r = await api("/api/stays", { body }); bg.remove(); openStay(r.id); if (ST.view !== "stays") shell(); } catch (e) { fail(e); }
+    if (!st) body.guest = { first_name: $("b_fn").value, last_name: $("b_ln").value, email: $("b_em").value, phone: $("b_ph").value, nationality: $("b_nat").value };
+    try { const r = await api("/api/stays", { body }); bg.remove(); if (["stays", "planning", "today"].includes(ST.view)) shell(); openStay(r.id); } catch (e) { fail(e); }
   };
 }
 
@@ -290,7 +302,7 @@ async function openStay(id, tab) {
       <div style="text-align:right"><div class="stat" style="font-size:22px">${eur(b.due)}</div><div class="muted">${T("balance")}${b.held ? ` · ${T("preauth")}: ${eur(b.held)}` : ""}</div></div></div>
     <div class="row" style="margin:10px 0">
       ${st.status === "booked" ? `<button class="primary" id="s_ci">${T("checkin")}</button>` : ""}
-      ${st.status === "in" ? `<button class="primary" id="s_co">${T("checkout")}</button><button id="s_key">${T("new_key")}</button><button id="s_mv">${T("room_move")}</button>` : ""}
+      ${st.status === "in" ? `<button class="primary" id="s_co">${T("checkout")}</button><button id="s_early">${T("early_departure")}</button><button id="s_key">${T("new_key")}</button><button id="s_mv">${T("room_move")}</button>` : ""}
       ${["booked", "in"].includes(st.status) ? `<button id="s_ed">${T("edit")}</button><button id="s_show">${T("show_guest")}</button>` : ""}
       <button id="s_pr">${T("print_folio")}</button><button id="s_csv">${T("export_csv")}</button>
       ${st.status === "booked" ? `<button class="ghost" id="s_cx">${T("cancel_booking")}</button><button class="ghost" id="s_ns">${T("no_show")}</button>` : ""}
@@ -309,6 +321,17 @@ async function openStay(id, tab) {
   on("s_csv", () => getFile(`/api/stays/${st.id}/export`, `folio_${st.code}.csv`).catch(fail));
   on("s_key", async () => { try { const r = await api(`/api/stays/${st.id}/key`, { body: {} }); await reload(); keyShow(r.key); } catch (e) { fail(e); } });
   on("s_mv", () => roomMove(st));
+  on("s_early", () => {
+    const left = Math.max(0, Math.round((new Date(st.departure) - new Date(new Date().toISOString().slice(0, 10))) / 86400000));
+    const bg = modal(`<h2>${T("early_departure")}</h2><p>${T("early_help").replace("{d}", fmtDate(st.departure)).replace("{n}", left)}</p>
+      <label>${T("reason")}</label><input id="ed_r" placeholder="${T("early_reason_ph")}">
+      <label class="inline" style="margin-top:8px"><input type="radio" name="ed_c" value="0" checked> ${T("early_remove")}</label>
+      <label class="inline"><input type="radio" name="ed_c" value="1"> ${T("early_charge")}</label>
+      <div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="ed_go">${T("continue_checkout")}</button></div>`);
+    $("ed_go").onclick = async () => {
+      try { await api(`/api/stays/${st.id}/early_departure`, { body: { reason: $("ed_r").value, charge_remaining: bg.querySelector("[name=ed_c]:checked").value === "1" } });
+        bg.remove(); const fresh = (await api(`/api/stays/${st.id}`)).stay; await openStay(st.id); checkoutFlow(fresh); } catch (e) { fail(e); } };
+  });
   on("s_show", () => showToGuest(st));
   const setStatus = s => async () => { if (!confirm(T(s === "cancelled" ? "cancel_booking" : s === "noshow" ? "no_show" : "reopen") + "?")) return;
     try { await api(`/api/stays/${st.id}/status`, { body: { status: s } }); reload(); } catch (e) { fail(e); } };
@@ -323,11 +346,11 @@ function tabGuests(st, reload) {
       <label class="btn" style="margin:0">${T("photo")}<input type="file" accept="image/*" capture="environment" id="g_photo" class="hide"></label>
       <button id="g_mrz" class="ghost">MRZ</button></div>` : ""}
     <table><tr><th>${T("guest")}</th><th>${T("doc_type")}</th><th>${T("nationality")}</th><th>${T("birth_date")}</th><th></th></tr>
-    ${st.guests.map(g => `<tr class="click" data-g="${g.id}"><td class="w"><b>${esc(g.first_name || "")} ${esc(g.last_name || "")}</b> ${g.id === st.main_guest_id ? `<span class="pill">★</span>` : ""}${g.is_minor ? ` <span class="pill">&lt;18</span>` : ""}
+    ${st.guests.map(g => `<tr class="click" data-g="${g.id}"><td class="w"><b>${esc(g.first_name || "")} ${esc(g.last_name || "")}</b> ${g.id === st.main_guest_id ? `<span class="pill">★</span>` : ""}${g.is_minor ? ` <span class="pill">&lt;18</span>` : ""} ${g.nationality ? (g.foreign ? `<span class="pill warn">SIBA</span>` : `<span class="pill ok">PT</span>`) : ""}
       ${g.siba_missing && g.siba_missing.length ? `<div class="warnc" style="font-size:12px">SIBA: ${g.siba_missing.map(T).join(", ")}</div>` : ""}</td>
-      <td>${g.doc_type ? T(g.doc_type) : `<span class="red">—</span>`} ${esc(g.doc_number || "")} ${g.doc_source === "mrz" ? `<span class="pill ok">MRZ ✓</span>` : g.doc_source === "mrz_unchecked" ? `<span class="pill warn">MRZ ?</span>` : ""}
+      <td>${g.doc_type ? T(g.doc_type) : `<span class="red">—</span>`} ${esc(g.doc_number || "")} ${g.doc_source === "chip" ? `<span class="pill ok">Chip ✓</span>` : g.doc_source === "mrz" ? `<span class="pill ok">MRZ ✓</span>` : g.doc_source === "mrz_unchecked" ? `<span class="pill warn">MRZ ?</span>` : ""}
         ${g.doc_expiry && g.doc_expiry < new Date().toISOString().slice(0, 10) ? `<span class="pill red">${T("doc_expiry")}</span>` : ""}</td>
-      <td>${esc(g.nationality || "")}</td><td>${fmtDate(g.birth_date)}</td>
+      <td>${esc(countryName(g.nationality))}</td><td>${fmtDate(g.birth_date)}</td>
       <td class="n">${open ? `<button class="small ghost" data-rm="${g.id}">${T("remove")}</button>` : ""}</td></tr>`).join("")}</table>`;
   document.querySelectorAll("[data-g]").forEach(tr => tr.onclick = e => { if (e.target.dataset.rm) return; guestForm(st, st.guests.find(g => g.id === Number(tr.dataset.g)), reload); });
   document.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { if (!confirm(T("remove") + "?")) return;
@@ -373,12 +396,15 @@ function guestForm(st, g, reload) {
   const bg = modal(`<div class="row between"><h2>${g.id ? esc((g.first_name || "") + " " + (g.last_name || "")) : T("add")}</h2><button class="ghost" data-close>✕</button></div>
     <div class="grid g2">${f("first_name")}${f("last_name")}
       <div><label>${T("doc_type")}</label><select id="gf_doc_type">${["", "passport", "id_card", "residence_permit", "visa", "other"].map(o => `<option value="${o}" ${g.doc_type === o ? "selected" : ""}>${o ? T(o) : "—"}</option>`).join("")}</select></div>
-      ${f("doc_number")}${f("doc_country", "text", 'maxlength="3" placeholder="PRT"')}${f("doc_expiry", "date")}${f("nationality", "text", 'maxlength="3" placeholder="PRT"')}${f("birth_date", "date")}
-      ${f("residence_country", "text", 'maxlength="3"')}${f("residence_place")}${f("email", "email")}${f("phone", "tel")}${f("nif")}
+      ${f("doc_number")}<div><label>${T("doc_country")}</label><select id="gf_doc_country">${countryOptions(g.doc_country)}</select></div>
+      ${f("doc_expiry", "date")}<div><label>${T("nationality")}</label><select id="gf_nationality">${countryOptions(g.nationality)}</select></div>${f("birth_date", "date")}
+      <div><label>${T("residence_country")}</label><select id="gf_residence_country">${countryOptions(g.residence_country)}</select></div>${f("residence_place")}${f("email", "email")}${f("phone", "tel")}${f("nif")}
       <div><label>Idioma</label><select id="gf_lang">${["pt", "en", "fr", "es", "de", "it"].map(l => `<option ${g.lang === l ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
     <label class="inline" style="margin-top:10px"><input type="checkbox" id="gf_consent_copy" ${g.consent_copy ? "checked" : ""}> ${T("consent_copy")}</label>
     <label class="inline"><input type="checkbox" id="gf_consent_marketing" ${g.consent_marketing ? "checked" : ""}> ${T("consent_marketing")}</label>
-    ${g.id ? `<label class="inline"><input type="checkbox" id="gf_main" ${g.id === st.main_guest_id ? "checked" : ""}> ★ principal / main guest</label>` : ""}
+    ${g.id ? `<label class="inline"><input type="checkbox" id="gf_main" ${g.id === st.main_guest_id ? "checked" : ""}> ★ ${T("main_guest")}</label>` : ""}
+    <div class="muted" style="margin-top:6px" id="gf_siba">${T("siba_rule")}</div>
+    ${g.id && ["passport", "residence_permit", "id_card"].includes(g.doc_type) ? `<div class="row" style="margin-top:8px"><button id="gf_chip">${T("read_chip")}</button><span class="muted">${T("read_chip_hint")}</span></div><div id="gf_chipres"></div>` : ""}
     ${g.id ? `<div class="row" style="margin-top:8px"><label class="btn" style="margin:0">Cópia frente / front<input type="file" accept="image/*,application/pdf" capture="environment" data-kind="doc_front" class="hide"></label>
       <label class="btn" style="margin:0">Verso / back<input type="file" accept="image/*,application/pdf" capture="environment" data-kind="doc_back" class="hide"></label>
       ${(g.files || []).filter(x => !x.purged).map(x => `<a class="btn" target="_blank" href="/api/files/${x.id}">${esc(x.kind)}</a>`).join("")}</div>
@@ -388,6 +414,9 @@ function guestForm(st, g, reload) {
     const file = inp.files[0]; if (!file) return;
     const fd = new FormData(); fd.append("file", file); fd.append("kind", inp.dataset.kind); fd.append("guest_id", g.id);
     try { await api(`/api/stays/${st.id}/file`, { form: fd }); toast("✓"); } catch (e) { fail(e); } });
+  const sibaHint = () => { const n = $("gf_nationality").value; $("gf_siba").innerHTML = !n ? T("siba_rule") : n === "PRT" ? `<span class="pill ok">PT</span> ${T("siba_not_needed")}` : `<span class="pill warn">SIBA</span> ${T("siba_needed")}`; };
+  $("gf_nationality").onchange = sibaHint; sibaHint();
+  if ($("gf_chip")) $("gf_chip").onclick = () => readChip({ guest_id: g.id }, $("gf_chipres"), reload);
   $("gf_go").onclick = async () => {
     const data = {};
     ["first_name", "last_name", "doc_type", "doc_number", "doc_country", "doc_expiry", "nationality", "birth_date", "residence_country",
@@ -397,6 +426,20 @@ function guestForm(st, g, reload) {
     try { await api(`/api/stays/${st.id}/guests`, { body: { guest: data, guest_id: g.id || null, main: $("gf_main") ? $("gf_main").checked : false } });
       bg.remove(); reload(); } catch (e) { fail(e); }
   };
+}
+
+async function readChip(body, box, after) {
+  box.innerHTML = `<div class="scanbar live">${T("chip_place")}</div>`;
+  try {
+    const r = await api("/api/id/chip", { body });
+    if (!r.ok) { box.innerHTML = `<p class="red">${esc(TE("chip_" + r.error))}</p>`; return; }
+    const c = r.chip_data || {};
+    box.innerHTML = `<div class="card row" style="align-items:flex-start;gap:14px">${r.photo ? `<img src="${r.photo}" alt="" style="width:120px;border-radius:8px">` : ""}
+      <div><div class="${r.matches ? "okc" : "red"}" style="font-weight:700">${r.matches ? T("chip_ok") : T("chip_mismatch")}</div>
+      <div>${esc(c.first_name || "")} ${esc(c.last_name || "")}</div><div class="muted">${esc(c.doc_number || "")} · ${fmtDate(c.birth_date)} · ${esc(countryName(c.nationality))}</div>
+      <div class="muted" style="font-size:.8rem">${T("chip_photo_note")}</div></div></div>`;
+    if (after && r.matches) setTimeout(after, 4000);
+  } catch (e) { box.innerHTML = `<p class="red">${esc(TE(e.message))}</p>`; }
 }
 
 function tabCharges(st, reload) {
@@ -424,40 +467,96 @@ function tabCharges(st, reload) {
 }
 
 function tabPayments(st, reload) {
-  const stripe = ST.s.payment_provider === "stripe";
-  $("s_body").innerHTML = `<p class="muted">${T("card_rule")}</p>
+  const stripe = !!ST.s.stripe_secret_set;
+  const terminal = ST.s.payment_provider === "stripe";
+  const due = Math.max(st.balance.due, 0);
+  const kindTxt = p => p.provider === "stripe_link" ? T("paylink") : T(p.kind);
+  $("s_body").innerHTML = `<div class="grid g3">
+      <div class="card"><div class="muted">${T("balance")}</div><div class="stat">${eur(st.balance.due)}</div></div>
+      <div class="card"><div class="muted">${T("paid")}</div><div class="stat">${eur(st.balance.paid)}</div></div>
+      <div class="card"><div class="muted">${T("held")}</div><div class="stat">${eur(st.balance.held)}</div></div></div>
+    <div class="row" style="margin:14px 0">
+      <button class="primary" id="pp_pay">${T("receive_payment")}</button>
+      <button id="pp_hold">${T("take_guarantee")}</button>
+      <button id="pp_link" ${stripe ? "" : "disabled"}>${T("paylink")}</button>
+      <button class="ghost" id="pp_refund">${T("refund")}</button></div>
+    ${stripe ? "" : `<p class="muted" style="font-size:.85rem">${T("paylink_off")}</p>`}
     <table><tr><th>Data</th><th></th><th>${T("method")}</th><th class="n">${T("amount")}</th><th>${T("status")}</th><th></th></tr>
-    ${st.payments.map(p => `<tr><td>${fmtDate(p.created)}</td><td>${T(p.kind)}</td><td>${esc(p.card_brand || p.method || "")} ${p.card_last4 ? "•••• " + esc(p.card_last4) : ""} ${p.auth_code ? `<span class="muted">${esc(p.auth_code)}</span>` : ""}</td>
-      <td class="n">${eur(p.kind === "refund" ? -p.amount_cents : p.amount_cents)}</td><td>${esc(p.status)}${p.expires && p.status === "held" ? ` · ${fmtDate(p.expires)}` : ""}</td>
-      <td class="n">${p.kind === "preauth" && p.status === "held" ? `<button class="small" data-cap="${p.id}">${T("capture")}</button><button class="small ghost" data-rel="${p.id}">${T("release")}</button>` : ""}
-        ${p.kind === "preauth" && p.status === "waiting" ? `<button class="small" data-chk="${p.id}">↻</button>` : ""}</td></tr>`).join("")}</table>
-    <h3>${T("add")}</h3>
-    <div class="grid g4"><div><label>Tipo</label><select id="p_kind"><option value="preauth">${T("preauth")}</option><option value="payment">${T("payment")}</option><option value="refund">${T("refund")}</option></select></div>
-      <div><label>${T("method")}</label><select id="p_method">${["card", "cash", "mbway", "multibanco", "transfer", "other"].map(m => `<option>${m}</option>`).join("")}</select></div>
-      <div><label>${T("amount")}</label><input id="p_amount" value="${(Math.max(st.balance.due, 0) / 100 || (ST.s.preauth_default_cents || 0) / 100).toFixed(2).replace(".", ",")}"></div>
-      <div><label>${T("auth_code")}</label><input id="p_auth" maxlength="30"></div>
-      <div><label>${T("card_brand")}</label><select id="p_brand"><option></option>${["Visa", "Mastercard", "Amex", "Maestro", "MB"].map(m => `<option>${m}</option>`).join("")}</select></div>
-      <div><label>${T("card_last4")}</label><input id="p_l4" maxlength="4" inputmode="numeric"></div>
-      <div><label>Validade da garantia</label><input id="p_exp" type="date"></div></div>
-    <label class="inline" style="margin-top:8px"><input type="checkbox" id="p_cons" ${st.card_on_file_consent ? "checked disabled" : ""}> ${T("card_consent")}</label>
-    <div class="row end"><button id="p_go" class="primary">${T("add")}</button>${stripe ? `<button id="p_term">Terminal: ${T("preauth")}</button>` : ""}</div>`;
-  $("p_go").onclick = async () => {
-    try { await api(`/api/stays/${st.id}/payments`, { body: { kind: $("p_kind").value, method: $("p_method").value, amount: $("p_amount").value,
-      auth_code: $("p_auth").value, card_brand: $("p_brand").value, card_last4: $("p_l4").value, expires: $("p_exp").value,
-      card_on_file_consent: $("p_cons").checked } }); reload(); } catch (e) { fail(e); } };
+    ${st.payments.map(p => `<tr><td>${fmtDate(p.created)}</td><td>${kindTxt(p)}</td><td>${esc(T("m_" + (p.method || "card")))} ${esc(p.card_brand || "")} ${p.card_last4 ? "•••• " + esc(p.card_last4) : ""} ${p.auth_code ? `<span class="muted">${esc(p.auth_code)}</span>` : ""}</td>
+      <td class="n">${eur(p.kind === "refund" ? -p.amount_cents : p.amount_cents)}</td><td>${esc(T("ps_" + p.status))}${p.expires && p.status === "held" ? ` · ${fmtDate(p.expires)}` : ""}</td>
+      <td class="n">${p.kind === "preauth" && p.status === "held" ? `<button class="small" data-cap="${p.id}">${T("capture")}</button> <button class="small ghost" data-rel="${p.id}">${T("release")}</button>` : ""}
+        ${p.status === "waiting" ? `<button class="small" data-chk="${p.id}" data-link="${p.provider === "stripe_link" ? 1 : ""}">${T("check_status")}</button>` : ""}
+        ${p.provider === "stripe_link" && p.status === "waiting" ? `<button class="small ghost" data-qr="${esc(p.note || "")}">QR</button>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="empty">—</td></tr>`}</table>`;
+
+  const methods = ["card", "cash", "mbway", "multibanco", "transfer", "other"];
+  $("pp_pay").onclick = () => {
+    let method = "card";
+    const bg = modal(`<h2>${T("receive_payment")}</h2>
+      <label>${T("method")}</label><div class="row" id="pm">${methods.map(m => `<button data-m="${m}" class="${m === method ? "primary" : ""}">${T("m_" + m)}</button>`).join("")}</div>
+      <div class="grid g2" style="margin-top:8px"><div><label>${T("amount")} (€)</label><input id="pm_amount" inputmode="decimal" value="${(due / 100).toFixed(2).replace(".", ",")}"></div>
+        <div id="pm_cardf"><label>${T("auth_code")}</label><input id="pm_auth" maxlength="30"></div>
+        <div id="pm_cardb"><label>${T("card_last4")}</label><input id="pm_l4" maxlength="4" inputmode="numeric"></div>
+        <div><label>${T("notes")}</label><input id="pm_note"></div></div>
+      <div class="card" id="pm_help" style="margin-top:10px"></div>
+      <div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="pm_go">${T("save")}</button></div>`);
+    const draw = () => { bg.querySelectorAll("[data-m]").forEach(b => b.classList.toggle("primary", b.dataset.m === method));
+      $("pm_cardf").classList.toggle("hide", method !== "card"); $("pm_cardb").classList.toggle("hide", method !== "card");
+      $("pm_help").innerHTML = T("help_m_" + method); };
+    bg.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { method = b.dataset.m; draw(); }); draw();
+    $("pm_go").onclick = async () => { try { await api(`/api/stays/${st.id}/payments`, { body: { kind: "payment", method, amount: $("pm_amount").value,
+      auth_code: $("pm_auth").value, card_last4: $("pm_l4").value, note: $("pm_note").value } }); bg.remove(); reload(); } catch (e) { fail(e); } };
+  };
+  $("pp_refund").onclick = () => {
+    const bg = modal(`<h2>${T("refund")}</h2><div class="grid g2"><div><label>${T("amount")} (€)</label><input id="rf_a" inputmode="decimal"></div>
+      <div><label>${T("method")}</label><select id="rf_m">${methods.map(m => `<option value="${m}">${T("m_" + m)}</option>`).join("")}</select></div></div>
+      <label>${T("reason")}</label><input id="rf_n"><div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="rf_go">${T("save")}</button></div>`);
+    $("rf_go").onclick = async () => { try { await api(`/api/stays/${st.id}/payments`, { body: { kind: "refund", method: $("rf_m").value, amount: $("rf_a").value, note: $("rf_n").value } }); bg.remove(); reload(); } catch (e) { fail(e); } };
+  };
+  $("pp_hold").onclick = () => {
+    const suggested = (ST.s.preauth_default_cents || 10000) / 100;
+    const exp = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+    const bg = modal(`<h2>${T("take_guarantee")}</h2>
+      ${terminal ? `<p>${T("help_hold_stripe")}</p>` : `<ol class="steps"><li>${T("hold_step1").replace("{v}", eur(suggested * 100))}</li><li>${T("hold_step2")}</li><li>${T("hold_step3")}</li></ol>`}
+      <div class="grid g2"><div><label>${T("amount")} (€)</label><input id="ph_a" inputmode="decimal" value="${suggested.toFixed(2).replace(".", ",")}"></div>
+        ${terminal ? "" : `<div><label>${T("auth_code")}</label><input id="ph_auth" maxlength="30"></div>
+        <div><label>${T("card_brand")}</label><select id="ph_b">${["Visa", "Mastercard", "Maestro", "Amex", "Outro"].map(m => `<option>${m}</option>`).join("")}</select></div>
+        <div><label>${T("card_last4")}</label><input id="ph_l4" maxlength="4" inputmode="numeric"></div>
+        <div><label>${T("hold_until")}</label><input id="ph_exp" type="date" value="${exp}"></div>`}</div>
+      <label class="inline" style="margin-top:8px"><input type="checkbox" id="ph_c" ${st.card_on_file_consent ? "checked" : ""}> ${T("card_consent")}</label>
+      <p class="muted" style="font-size:.85rem">${T("card_rule")}</p>
+      <div class="row end"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="ph_go">${terminal ? T("send_to_terminal") : T("save")}</button></div>`);
+    $("ph_go").onclick = async () => {
+      try {
+        if (terminal) await api(`/api/stays/${st.id}/terminal`, { body: { action: "preauth", amount: $("ph_a").value, card_on_file_consent: $("ph_c").checked } });
+        else await api(`/api/stays/${st.id}/payments`, { body: { kind: "preauth", method: "card", amount: $("ph_a").value, auth_code: $("ph_auth").value,
+          card_brand: $("ph_b").value, card_last4: $("ph_l4").value, expires: $("ph_exp").value, card_on_file_consent: $("ph_c").checked } });
+        bg.remove(); reload();
+      } catch (e) { fail(e); }
+    };
+  };
+  const showQr = url => { const bg = modal(`<h2>${T("paylink")}</h2><p>${T("paylink_scan")}</p>
+      <div style="text-align:center"><img src="/api/qr.svg?t=${encodeURIComponent(url)}" alt="" style="width:min(320px,80vw);background:#fff;border-radius:10px"></div>
+      <div class="row" style="margin-top:10px"><input value="${esc(url)}" readonly id="ql_u"><button id="ql_c">${T("copy")}</button></div>
+      <div class="row end" style="margin-top:12px"><button data-close class="primary">OK</button></div>`);
+    $("ql_c").onclick = () => { $("ql_u").select(); try { navigator.clipboard.writeText(url); } catch (e) { document.execCommand("copy"); } toast("✓"); }; };
+  if (stripe) $("pp_link").onclick = () => {
+    const bg = modal(`<h2>${T("paylink")}</h2><p class="muted">${T("paylink_what")}</p><label>${T("amount")} (€)</label>
+      <input id="pl_a" inputmode="decimal" value="${(due / 100).toFixed(2).replace(".", ",")}"><div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="pl_go">${T("create_link")}</button></div>`);
+    $("pl_go").onclick = async () => { try { const r = await api(`/api/stays/${st.id}/paylink`, { body: { amount: $("pl_a").value } }); bg.remove(); await reload(); showQr(r.url); } catch (e) { fail(e); } };
+  };
+  document.querySelectorAll("[data-qr]").forEach(b => b.onclick = () => showQr(b.dataset.qr));
   document.querySelectorAll("[data-cap]").forEach(b => b.onclick = async () => {
     const pa = st.payments.find(p => p.id === Number(b.dataset.cap));
-    const v = prompt(T("amount"), (Math.min(st.balance.due, pa.amount_cents) / 100).toFixed(2).replace(".", ",")); if (!v) return;
+    const v = prompt(T("capture_q"), (Math.min(due, pa.amount_cents) / 100).toFixed(2).replace(".", ",")); if (!v) return;
     try { if (pa.provider === "stripe") await api(`/api/stays/${st.id}/terminal`, { body: { action: "capture", payment_id: pa.id, amount: v } });
       else await api(`/api/stays/${st.id}/payments`, { body: { kind: "capture", preauth_id: pa.id, amount: v } }); reload(); } catch (e) { fail(e); } });
   document.querySelectorAll("[data-rel]").forEach(b => b.onclick = async () => {
-    const pa = st.payments.find(p => p.id === Number(b.dataset.rel)); if (!confirm(T("release") + "?")) return;
+    const pa = st.payments.find(p => p.id === Number(b.dataset.rel)); if (!confirm(T("release_q"))) return;
     try { if (pa.provider === "stripe") await api(`/api/stays/${st.id}/terminal`, { body: { action: "cancel", payment_id: pa.id } });
       else await api(`/api/stays/${st.id}/payments`, { body: { kind: "release", preauth_id: pa.id } }); reload(); } catch (e) { fail(e); } });
   document.querySelectorAll("[data-chk]").forEach(b => b.onclick = async () => {
-    try { await api(`/api/stays/${st.id}/terminal`, { body: { action: "check", payment_id: Number(b.dataset.chk) } }); reload(); } catch (e) { fail(e); } });
-  if ($("p_term")) $("p_term").onclick = async () => {
-    try { await api(`/api/stays/${st.id}/terminal`, { body: { action: "preauth", amount: $("p_amount").value } }); toast("Terminal…"); reload(); } catch (e) { fail(e); } };
+    try { if (b.dataset.link) { const r = await api(`/api/stays/${st.id}/paylink`, { body: { action: "check", payment_id: Number(b.dataset.chk) } }); toast(r.paid ? "✓ " + T("paid") : T("not_paid_yet")); }
+      else await api(`/api/stays/${st.id}/terminal`, { body: { action: "check", payment_id: Number(b.dataset.chk) } }); reload(); } catch (e) { fail(e); } });
 }
 
 function tabChecklist(st, reload) {
@@ -604,39 +703,89 @@ async function showToGuest(st) {
 async function viewRequests() {
   const r = await api("/api/requests").catch(fail); if (!r) return;
   $("main").innerHTML = `<div class="row between"><h1>${T("requests")}</h1><button class="primary" id="nr">${T("new_request")}</button></div>
+    <p class="muted">${T("requests_help")}</p>
     <table style="margin-top:10px"><tr><th>${T("room")}</th><th>${T("item")}</th><th class="n">${T("qty")}</th><th>${T("notes")}</th><th></th></tr>
     ${r.requests.map(q => `<tr><td><b>${esc(q.room || "")}</b></td><td class="w">${esc(nm(q) || "")} <span class="faint">${q.category ? T(q.category) : ""}</span></td><td class="n">${q.qty}</td>
       <td class="w">${esc(q.note || "")}<div class="faint">${fmtDate(q.created)} ${esc((q.created || "").slice(11, 16))}</div></td>
-      <td class="n">${q.status === "open" ? `<button class="primary small" data-done="${q.id}">${T("done")}</button><button class="ghost small" data-cx="${q.id}">✕</button>` : `<span class="pill ok">${esc(q.done_by || "")}</span>`}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">—</td></tr>`}</table>`;
-  $("nr").onclick = async () => {
-    const s = await api("/api/rooms"); const rooms = s.rooms.filter(x => x.stay);
-    const bg = modal(`<h2>${T("new_request")}</h2><label>${T("room")}</label><select id="rq_s">${rooms.map(x => `<option value="${x.stay.id}">${esc(x.number)} · ${esc(x.stay.guest || "")}</option>`).join("")}</select>
-      <div class="row" style="margin-top:8px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="rq_n">${T("next")}</button></div>`);
-    $("rq_n").onclick = () => { const sid = Number($("rq_s").value); const no = rooms.find(x => x.stay.id === sid); bg.remove(); requestForm(sid, no && no.number); };
-  };
+      <td class="n">${q.status === "open" ? `<button class="primary small" data-done="${q.id}">${T("done")}</button> <button class="ghost small" data-cx="${q.id}">✕</button>` : `<span class="pill ${q.status === "done" ? "ok" : ""}">${esc(q.status === "done" ? q.done_by || T("done") : T("cancel"))}</span>`}</td></tr>`).join("") || `<tr><td colspan="5" class="empty">${T("no_requests")}</td></tr>`}</table>`;
+  $("nr").onclick = () => requestForm();
   document.querySelectorAll("[data-done]").forEach(b => b.onclick = async () => { try { await api("/api/requests", { body: { id: Number(b.dataset.done), status: "done" } }); viewRequests(); } catch (e) { fail(e); } });
   document.querySelectorAll("[data-cx]").forEach(b => b.onclick = async () => { try { await api("/api/requests", { body: { id: Number(b.dataset.cx), status: "cancelled" } }); viewRequests(); } catch (e) { fail(e); } });
 }
 
-function requestForm(sid, roomNo) {
-  const items = ST.catalog.filter(i => i.active && ["amenity", "service", "food", "minibar"].includes(i.category));
-  const bg = modal(`<h2>${T("new_request")} · ${T("room")} ${esc(roomNo || "")}</h2>
-    <label>${T("item")}</label><select id="rf_i">${items.map(i => `<option value="${i.id}">${T(i.category)} · ${esc(nm(i))} ${i.category === "amenity" ? "" : "· " + eur(i.price_cents)}</option>`).join("")}</select>
-    <label>${T("qty")}</label><input id="rf_q" type="number" value="1" min="1"><label>${T("notes")}</label><input id="rf_n">
-    <p class="muted" style="font-size:12px">Equipamento (toalhas, almofadas) é emprestado e contado no check-out. Serviços e comida são cobrados quando entregues.</p>
-    <div class="row end"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="rf_go">${T("save")}</button></div>`);
-  $("rf_go").onclick = async () => { try { await api("/api/requests", { body: { stay_id: sid, catalog_id: $("rf_i").value, qty: $("rf_q").value, note: $("rf_n").value } });
-    bg.remove(); toast("✓"); if (ST.view === "requests") viewRequests(); } catch (e) { fail(e); } };
+// New request: pick the room (only rooms with guests), pick what they asked for (search), how many, a note.
+async function requestForm(sid, roomNo) {
+  const rooms = (await api("/api/rooms").catch(() => ({ rooms: [] }))).rooms.filter(x => x.stay);
+  if (!rooms.length) { modal(`<h2>${T("new_request")}</h2><p>${T("no_guests_in_house")}</p><div class="row end"><button data-close class="primary">OK</button></div>`); return; }
+  let stayId = sid || (rooms.length === 1 ? rooms[0].stay.id : null), itemId = null;
+  const items = ST.catalog.filter(i => i.active && ["amenity", "service", "food", "minibar", "fee"].includes(i.category));
+  const bg = modal(`<div class="row between"><h2>${T("new_request")}</h2><button class="ghost" data-close>✕</button></div>
+    <h3>1. ${T("room")}</h3><input id="rq_rs" placeholder="${T("search")}: ${T("room").toLowerCase()} / ${T("guest").toLowerCase()}" autocomplete="off">
+    <div class="pickgrid" id="rq_rooms"></div>
+    <h3>2. ${T("what_asked")}</h3><input id="rq_is" placeholder="${T("search")}: toalha, pequeno-almoço…" autocomplete="off">
+    <div class="picklist" id="rq_items"></div>
+    <h3>3. ${T("qty")}</h3><div class="row"><button id="rq_m">−</button><input id="rq_q" type="number" min="1" max="50" value="1" style="width:90px;text-align:center"><button id="rq_p">+</button></div>
+    <label>${T("notes")}</label><input id="rq_n" placeholder="${T("request_note_ph")}">
+    <p class="muted" style="font-size:.85rem">${T("request_rule")}</p>
+    <div class="row end"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="rq_go">${T("save")}</button></div>`);
+  const drawRooms = () => { const q = $("rq_rs").value.trim().toLowerCase();
+    $("rq_rooms").innerHTML = rooms.filter(x => !q || x.number.toLowerCase().includes(q) || (x.stay.guest || "").toLowerCase().includes(q))
+      .map(x => `<button data-s="${x.stay.id}" class="${x.stay.id === stayId ? "primary" : ""}"><b>${esc(x.number)}</b> <span class="lbl-g">${esc((x.stay.guest || "").split(" ")[0])}</span></button>`).join("") || `<span class="muted">—</span>`;
+    bg.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { stayId = Number(b.dataset.s); drawRooms(); }); };
+  const drawItems = () => { const q = $("rq_is").value.trim().toLowerCase();
+    $("rq_items").innerHTML = items.filter(i => !q || [i.name_pt, i.name_en, i.name_fr, i.name_es].join(" ").toLowerCase().includes(q))
+      .map(i => `<button data-i="${i.id}" class="${i.id === itemId ? "primary" : ""}"><span>${esc(nm(i))}</span><span class="faint">${i.category === "amenity" ? T("loan") : eur(i.price_cents)}</span></button>`).join("") || `<span class="muted">—</span>`;
+    bg.querySelectorAll("[data-i]").forEach(b => b.onclick = () => { itemId = Number(b.dataset.i); drawItems(); }); };
+  $("rq_rs").oninput = drawRooms; $("rq_is").oninput = drawItems; drawRooms(); drawItems();
+  $("rq_m").onclick = () => $("rq_q").value = Math.max(1, Number($("rq_q").value || 1) - 1);
+  $("rq_p").onclick = () => $("rq_q").value = Math.min(50, Number($("rq_q").value || 1) + 1);
+  $("rq_go").onclick = async () => {
+    if (!stayId) return toast(T("pick_room"), true);
+    if (!itemId && !$("rq_n").value.trim()) return toast(T("pick_item"), true);
+    try { await api("/api/requests", { body: { stay_id: stayId, catalog_id: itemId, qty: $("rq_q").value, note: $("rq_n").value } });
+      bg.remove(); toast("✓"); if (ST.view === "requests") viewRequests(); } catch (e) { fail(e); }
+  };
+}
+
+// ------------------------------------------------------------------ planning
+let PLAN_FROM = null;
+async function viewPlanning() {
+  const days = document.body.classList.contains("phone") ? 7 : (window.innerWidth > 1700 ? 21 : 14);
+  if (!PLAN_FROM) { const d = new Date(); d.setDate(d.getDate() - 1); PLAN_FROM = d.toISOString().slice(0, 10); }
+  const r = await api(`/api/planning?from=${PLAN_FROM}&days=${days}`).catch(fail); if (!r) return;
+  const dates = [...Array(r.days)].map((_, i) => { const d = new Date(r.from + "T12:00:00"); d.setDate(d.getDate() + i); return d.toISOString().slice(0, 10); });
+  const wd = LANG === "pt" ? ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const idx = iso => dates.indexOf(iso);
+  $("main").innerHTML = `<div class="row between"><h1>${T("planning")}</h1><div class="row">
+      <button id="pl_prev">◀</button><button id="pl_today">${T("today")}</button><button id="pl_next">▶</button><button class="primary" id="nb">${T("new_booking")}</button></div></div>
+    <p class="muted">${T("planning_help")}</p>
+    ${r.unassigned.length ? `<div class="card" style="margin-bottom:10px"><b>${T("no_room_yet")}:</b> ${r.unassigned.map(x => `<a href="#" data-s="${x.id}">${esc(x.guest || x.code)} (${fmtDate(x.arrival)})</a>`).join(" · ")}</div>` : ""}
+    <div class="tablewrap"><div class="plan" style="grid-template-columns: 7rem repeat(${r.days}, minmax(3.2rem, 1fr))">
+      <div class="ph"></div>${dates.map(d => `<div class="ph ${d === r.today ? "today" : ""} ${[0, 6].includes(new Date(d + "T12:00:00").getDay()) ? "we" : ""}">${wd[new Date(d + "T12:00:00").getDay()]}<br><b>${d.slice(8)}</b></div>`).join("")}
+      ${r.rooms.map((room, ri) => `<div class="pr" style="grid-row:${ri + 2}"><b>${esc(room.number)}</b><span class="faint">${esc(room.type_name || "")}</span></div>
+        ${dates.map((d, di) => `<div class="pc ${d === r.today ? "today" : ""}" style="grid-row:${ri + 2};grid-column:${di + 2}" data-room="${room.id}" data-day="${d}"></div>`).join("")}`).join("")}
+      ${r.stays.map(x => { const ri = r.rooms.findIndex(rm => rm.id === x.room_id); if (ri < 0) return "";
+        const a = Math.max(0, idx(x.arrival) < 0 ? (x.arrival < dates[0] ? 0 : r.days) : idx(x.arrival));
+        const e = idx(x.departure) < 0 ? (x.departure > dates[dates.length - 1] ? r.days : 0) : idx(x.departure);
+        if (e <= a) return "";
+        return `<div class="pb ${x.status}" style="grid-row:${ri + 2};grid-column:${a + 2} / ${e + 2}" data-s="${x.id}" title="${esc(x.guest || "")} ${fmtDate(x.arrival)} → ${fmtDate(x.departure)}">${esc(x.guest || x.code)}</div>`; }).join("")}
+    </div></div>
+    <div class="row" style="margin-top:8px"><span class="pill solid">${T("inhouse")}</span><span class="pill" style="border-color:#6aa0ff;color:#6aa0ff">${T("booked_l")}</span><span class="pill ok">${T("checkout")}</span></div>`;
+  const shift = n => { const d = new Date(PLAN_FROM + "T12:00:00"); d.setDate(d.getDate() + n); PLAN_FROM = d.toISOString().slice(0, 10); viewPlanning(); };
+  $("pl_prev").onclick = () => shift(-7); $("pl_next").onclick = () => shift(7); $("pl_today").onclick = () => { PLAN_FROM = null; viewPlanning(); };
+  $("nb").onclick = () => bookingForm();
+  document.querySelectorAll("#main [data-s]").forEach(el => el.onclick = e => { e.preventDefault(); openStay(Number(el.dataset.s)); });
+  document.querySelectorAll(".pc").forEach(c => c.onclick = () => bookingForm(null, { room_id: Number(c.dataset.room), arrival: c.dataset.day }));
 }
 
 // ------------------------------------------------------------------ SIBA
 async function viewSiba() {
   const r = await api("/api/siba").catch(fail); if (!r) return;
-  $("main").innerHTML = `<h1>SIBA</h1><p class="muted">Boletins de alojamento de hóspedes estrangeiros: prazo de 3 dias úteis após a entrada. Portal: siba.ssi.gov.pt</p>
+  $("main").innerHTML = `<h1>SIBA</h1><p class="muted">${T("siba_help")}</p>
     <div class="row" style="margin:10px 0"><button id="sb_xml">${T("download_xml")}</button>${ST.s.siba_unit && ST.s.siba_key_set ? `<button id="sb_ws" class="primary">${T("send_ws")}</button>` : ""}<button id="sb_mk" class="ghost">${T("mark_sent")}</button></div>
     <table><tr><th><input type="checkbox" id="sb_all"></th><th>${T("guest")}</th><th>${T("nationality")}</th><th>Estadia</th><th>${T("deadline")}</th><th>${T("status")}</th></tr>
-    ${r.items.map(x => `<tr><td>${x.status !== "sent" ? `<input type="checkbox" class="sb" value="${x.id}">` : ""}</td><td>${esc(x.first_name || "")} ${esc(x.last_name || "")}
-      ${x.missing.length ? `<div class="warnc" style="font-size:12px">${x.missing.map(T).join(", ")}</div>` : ""}</td><td>${esc(x.nationality || "")}</td>
+    ${r.items.map(x => `<tr class="${x.status === "expected" ? "faintrow" : ""}"><td>${["pending", "error"].includes(x.status) ? `<input type="checkbox" class="sb" value="${x.id}">` : ""}</td><td>${esc(x.first_name || "")} ${esc(x.last_name || "")}
+      ${x.missing.length ? `<div class="warnc" style="font-size:12px">${x.missing.map(T).join(", ")}</div>` : ""}</td><td>${esc(countryName(x.nationality))}</td>
       <td><a href="#" data-s="${x.stay_id}">${esc(x.code)}</a> ${fmtDate(x.arrival)}</td>
       <td class="${x.status === "pending" && x.deadline <= r.today ? "red" : ""}">${fmtDate(x.deadline)}</td><td>${T(x.status)} ${x.file_number ? "#" + x.file_number : ""}
         ${x.status === "error" && x.response ? `<div class="red" style="font-size:12px">${esc((JSON.parse(x.response) || {}).message || "")}</div>` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="empty">—</td></tr>`}</table>`;
@@ -684,21 +833,57 @@ function itemForm(i) {
 }
 
 // ------------------------------------------------------------------ reports
+function bars(rows, label, value, fmt, max) {
+  max = max || Math.max(1, ...rows.map(r => r[value] || 0));
+  return `<div class="bars">${rows.map(r => `<div class="bar-row"><span class="bar-l">${esc(label(r))}</span>
+    <span class="bar-t"><span class="bar-f" style="width:${Math.max(1, 100 * (r[value] || 0) / max)}%"></span></span><span class="bar-v">${esc(fmt(r[value] || 0))}</span></div>`).join("") || `<div class="empty">—</div>`}</div>`;
+}
+function columns(rows, value, max, label) {
+  return `<div class="cols">${rows.map(r => `<div class="col" title="${esc(label(r))}: ${r[value]}%"><span style="height:${Math.max(1, 100 * (r[value] || 0) / (max || 100))}%"></span></div>`).join("")}</div>
+    <div class="row between faint" style="font-size:.75rem"><span>${fmtDate(rows[0] && rows[0].day)}</span><span>${fmtDate(rows[rows.length - 1] && rows[rows.length - 1].day)}</span></div>`;
+}
 async function viewReports() {
   const first = new Date(); first.setDate(1);
-  $("main").innerHTML = `<h1>${T("reports")}</h1><div class="row" style="margin:10px 0"><input type="date" id="rp_f" value="${first.toISOString().slice(0, 10)}" style="max-width:180px">
-    <input type="date" id="rp_t" value="${new Date().toISOString().slice(0, 10)}" style="max-width:180px"><button id="rp_go">↻</button></div><div id="rp"></div>`;
+  $("main").innerHTML = `<div class="row between"><h1>${T("reports")}</h1><div class="row">
+      <select id="rp_p" style="width:auto">${[["month", T("this_month")], ["last", T("last_month")], ["year", T("this_year")], ["custom", T("custom")]].map(o => `<option value="${o[0]}">${o[1]}</option>`).join("")}</select>
+      <input type="date" id="rp_f" value="${first.toISOString().slice(0, 10)}" style="width:auto"><input type="date" id="rp_t" value="${new Date().toISOString().slice(0, 10)}" style="width:auto">
+      <button id="rp_go">↻</button><button id="rp_x">Excel ↓</button></div></div><div id="rp"></div>`;
+  const setP = () => { const p = $("rp_p").value, n = new Date(); let f, t = new Date();
+    if (p === "month") f = new Date(n.getFullYear(), n.getMonth(), 1);
+    else if (p === "last") { f = new Date(n.getFullYear(), n.getMonth() - 1, 1); t = new Date(n.getFullYear(), n.getMonth(), 0); }
+    else if (p === "year") f = new Date(n.getFullYear(), 0, 1); else return;
+    const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    $("rp_f").value = iso(f); $("rp_t").value = iso(t); load(); };
+  const kpi = (k, v, help) => `<div class="card"><div class="muted">${T(k)}</div><div class="stat">${v}</div><div class="faint" style="font-size:.75rem">${T(help)}</div></div>`;
   const load = async () => {
     const r = await api(`/api/reports?from=${$("rp_f").value}&to=${$("rp_t").value}`).catch(fail); if (!r) return;
-    $("rp").innerHTML = `<div class="grid g3"><div class="card"><div class="muted">${T("occupancy")}</div><div class="stat">${r.occupancy}%</div></div>
-      <div class="card"><div class="muted">${T("nights_sold")}</div><div class="stat">${r.nights_sold}</div></div>
-      <div class="card"><div class="muted">Total</div><div class="stat">${eur(r.by_kind.reduce((a, k) => a + k.total, 0))}</div></div></div>
-      <div class="grid g2" style="margin-top:12px"><div class="card"><h3 style="margin-top:0">Por tipo</h3><table>${r.by_kind.map(k => `<tr><td>${esc(k.kind)}</td><td class="n">${eur(k.total)}</td></tr>`).join("")}</table></div>
-      <div class="card"><h3 style="margin-top:0">${T("top_minibar")}</h3><table>${r.minibar.map(k => `<tr><td>${esc(k.description)}</td><td class="n">${k.qty}</td><td class="n">${eur(k.total)}</td></tr>`).join("")}</table></div>
-      <div class="card"><h3 style="margin-top:0">${T("nationality")}</h3><table>${r.nationalities.map(k => `<tr><td>${esc(k.nationality || "?")}</td><td class="n">${k.n}</td></tr>`).join("")}</table></div>
-      <div class="card"><h3 style="margin-top:0">${T("damage")}</h3><table>${r.damages.map(k => `<tr class="${k.voided ? "void" : ""}"><td>${fmtDate(k.day)}</td><td>${esc(k.code)}</td><td>${esc(k.description)}</td><td class="n">${eur(Math.round(k.qty * k.unit_cents))}</td></tr>`).join("")}</table></div></div>`;
+    $("rp").innerHTML = `<div class="grid g4" style="margin-top:10px">
+        ${kpi("occupancy", r.occupancy + "%", "h_occupancy")}${kpi("adr", eur(r.adr), "h_adr")}${kpi("revpar", eur(r.revpar), "h_revpar")}${kpi("total_revenue", eur(r.total_revenue), "h_total")}
+        ${kpi("nights_sold", r.nights_sold, "h_nights")}${kpi("stays_n", r.stays, "h_stays")}${kpi("avg_length", r.avg_length, "h_length")}${kpi("avg_lead", r.avg_lead_days + " " + T("days"), "h_lead")}</div>
+      <div class="card" style="margin-top:12px"><h3 style="margin-top:0">${T("occupancy_per_day")}</h3>${columns(r.occupancy_days, "pct", 100, x => fmtDate(x.day))}</div>
+      <div class="grid g2" style="margin-top:12px">
+        <div class="card"><h3 style="margin-top:0">${T("revenue_by_kind")}</h3>${bars(r.by_kind, x => T("k_" + x.kind), "total", eur)}</div>
+        <div class="card"><h3 style="margin-top:0">${T("payments_by_method")}</h3>${bars(r.pay_by_method, x => T("m_" + x.method) === "m_" + x.method ? x.method : T("m_" + x.method), "total", eur)}</div>
+        <div class="card"><h3 style="margin-top:0">${T("by_room")}</h3>${bars(r.by_room, x => x.room, "rev", eur)}</div>
+        <div class="card"><h3 style="margin-top:0">${T("sources")}</h3>${bars(r.sources.map(x => ({ k: x[0], v: x[1] })), x => x.k, "v", v => v)}</div>
+        <div class="card"><h3 style="margin-top:0">${T("nationality")}</h3>${bars(r.nationalities.slice(0, 12), x => countryName(x.nationality) || "?", "n", v => v)}</div>
+        <div class="card"><h3 style="margin-top:0">${T("top_minibar")}</h3>${bars(r.minibar, x => x.description, "qty", v => v)}</div>
+        <div class="card"><h3 style="margin-top:0">${T("duties")}</h3><table>
+          <tr><td>${T("tourist_tax")}</td><td class="n">${eur(r.tourist_tax)}</td></tr>
+          <tr><td>${T("siba_sent")}</td><td class="n">${r.siba_total}</td></tr>
+          <tr><td>${T("siba_late")}</td><td class="n ${r.siba_late ? "red" : ""}">${r.siba_late}</td></tr>
+          <tr><td>${T("cancelled_n")}</td><td class="n">${r.cancelled}</td></tr><tr><td>${T("no_show")}</td><td class="n">${r.noshow}</td></tr></table></div>
+        <div class="card"><h3 style="margin-top:0">${T("owed")}</h3>${r.owed.length ? `<table>${r.owed.map(o => `<tr class="click" data-s="${o.id}"><td>${esc(o.code)}</td><td>${fmtDate(o.departure)}</td><td class="n red">${eur(o.due)}</td></tr>`).join("")}</table>` : `<div class="empty">✓</div>`}</div>
+      </div>
+      <div class="card" style="margin-top:12px"><h3 style="margin-top:0">${T("cash_days")}</h3><p class="faint" style="font-size:.8rem">${T("h_cash")}</p>
+        <table><tr><th>Data</th><th>${T("method")}</th><th class="n">Total</th></tr>${r.cash_days.map(c => `<tr><td>${fmtDate(c.day)}</td><td>${esc(T("m_" + c.method))}</td><td class="n">${eur(c.total)}</td></tr>`).join("") || `<tr><td colspan="3" class="empty">—</td></tr>`}</table></div>
+      <div class="card" style="margin-top:12px"><h3 style="margin-top:0">${T("damage")}</h3><table>${r.damages.map(k => `<tr class="${k.voided ? "void" : ""}"><td>${fmtDate(k.day)}</td><td>${esc(k.code)}</td><td class="w">${esc(k.description)}</td><td class="n">${eur(Math.round(k.qty * k.unit_cents))}</td></tr>`).join("") || `<tr><td class="empty">—</td></tr>`}</table></div>`;
+    document.querySelectorAll("#rp [data-s]").forEach(tr => tr.onclick = () => openStay(Number(tr.dataset.s), "payments"));
   };
-  $("rp_go").onclick = load; load();
+  $("rp_p").onchange = setP; $("rp_go").onclick = load;
+  $("rp_f").onchange = $("rp_t").onchange = () => { $("rp_p").value = "custom"; };
+  $("rp_x").onclick = () => getFile(`/api/reports/excel?from=${$("rp_f").value}&to=${$("rp_t").value}`, `HotelDesk_relatorio_${$("rp_f").value}_${$("rp_t").value}.xlsx`).catch(fail);
+  load();
 }
 
 // ------------------------------------------------------------------ settings
@@ -736,6 +921,13 @@ function setHotel(s) {
     ["room_vat", "IVA do alojamento %", "number"], ["kiosk_guarantee_required", "Quiosque: exigir garantia de cartão ou pagamento antes do check-in", "check"], ["tourist_tax_on", "Taxa turística", "check"], ["tourist_tax_cents", "Taxa por pessoa/noite", "money"],
     ["tourist_tax_max_nights", "Máximo de noites", "number"], ["tourist_tax_min_age", "Isento abaixo de (idade)", "number"],
     ["terms_text_pt", "Condições do hotel (PT)", "area"], ["terms_text_en", "Hotel terms (EN)", "area"], ["kiosk_idle_seconds", "Quiosque: voltar ao início após (s)", "number"]]);
+  $("sb").insertAdjacentHTML("afterbegin", `<div class="card" style="margin-bottom:12px"><h3 style="margin-top:0">${T("logo")}</h3>
+    <div class="row"><div class="logobox">${s.logo_set ? `<img src="/api/logo?v=${encodeURIComponent(s.logo_set)}" alt="">` : `<span class="faint">${T("no_logo")}</span>`}</div>
+    <label class="btn">${T("choose_logo")}<input type="file" id="lg_f" accept="image/png,image/jpeg,image/svg+xml,image/webp" class="hide"></label>
+    ${s.logo_set ? `<button class="ghost" id="lg_rm">${T("remove")}</button>` : ""}</div><p class="muted" style="font-size:.85rem">${T("logo_help")}</p></div>`);
+  $("lg_f").onchange = async e => { const fd = new FormData(); fd.append("file", e.target.files[0]);
+    try { await api("/api/logo", { form: fd }); toast("✓"); viewSettings(); } catch (err) { fail(err); } };
+  if ($("lg_rm")) $("lg_rm").onclick = async () => { await api("/api/logo", { method: "DELETE" }).catch(fail); await api("/api/settings", { body: { logo_set: "" } }).catch(() => {}); viewSettings(); };
   wireSave();
 }
 async function setRooms() {
@@ -842,14 +1034,37 @@ function setData(s) {
 }
 async function setHardware() {
   const h = await api("/api/hardware").catch(fail); if (!h) return;
-  $("sb").innerHTML = `<h3>Leitores de cartões / NFC (PC/SC)</h3>${h.pcsc.available ? (h.pcsc.readers.length ? `<table>${h.pcsc.readers.map(r => `<tr><td>${esc(r.name)}</td><td>${r.card ? `cartão: ${esc(r.hint || r.atr)}` : "sem cartão"}</td></tr>`).join("")}</table>` : `<p class="muted">Nenhum leitor ligado.</p>`)
-      : `<p class="muted">Serviço PC/SC não disponível (${esc(h.pcsc.note)}).</p>`}
-    <h3>Leitura de fotografias (OCR)</h3><p>${h.ocr ? "✓" : "Não instalado"}</p>
-    <h3>Ecrãs</h3>${h.screens.length ? `<table>${h.screens.map(s => `<tr><td>Ecrã ${s.index + 1}</td><td>${s.width}×${s.height}</td></tr>`).join("")}</table>` : `<p class="muted">—</p>`}
-    <h3>Teste do leitor MRZ / QR</h3><p class="muted">Passe um documento ou código: o resultado aparece aqui.</p><textarea id="hw_t" rows="3" data-scantarget data-scan="keep" style="font-family:monospace"></textarea><pre id="hw_out" class="muted"></pre>`;
+  const local = !location.hostname || ["127.0.0.1", "localhost"].includes(location.hostname);
+  $("sb").innerHTML = `<p class="muted">${T("hw_intro")}</p>
+    <div class="grid g2">
+      <div class="card"><h3 style="margin-top:0">1. ${T("hw_scanner")}</h3><p class="muted" style="font-size:.85rem">${T("hw_scanner_help")}</p>
+        <textarea id="hw_t" rows="3" data-scantarget data-scan="keep" style="font-family:monospace" placeholder="${T("hw_scan_here")}"></textarea><div id="hw_out" style="margin-top:6px"></div></div>
+      <div class="card"><h3 style="margin-top:0">2. ${T("hw_readers")}</h3><p class="muted" style="font-size:.85rem">${T("hw_readers_help")}</p>
+        <div id="hw_r"></div><button id="hw_rr" class="small" style="margin-top:6px">↻ ${T("refresh")}</button></div>
+      <div class="card"><h3 style="margin-top:0">3. ${T("hw_chip")}</h3><p class="muted" style="font-size:.85rem">${T("hw_chip_help")}</p>
+        ${local ? `<button id="hw_chip" disabled>${T("read_chip")}</button><div id="hw_chipres" style="margin-top:6px"></div>` : `<p class="warnc">${TE("reader_on_main_computer")}</p>`}</div>
+      <div class="card"><h3 style="margin-top:0">4. ${T("hw_photo")}</h3><p class="muted" style="font-size:.85rem">${T("hw_photo_help")}</p><p>${h.ocr ? "✓ " + T("ready") : "✗ " + T("not_installed")}</p></div>
+      <div class="card"><h3 style="margin-top:0">5. ${T("hw_screens")}</h3><p class="muted" style="font-size:.85rem">${T("hw_screens_help")}</p>
+        ${h.screens.length ? h.screens.map(x => `<div>${T("screen")} ${x.index + 1}: ${x.width} × ${x.height}</div>`).join("") : `<p class="muted">—</p>`}
+        ${window.pywebview ? `<button id="hw_disp" class="small" style="margin-top:6px">${T("open_display")}</button>` : ""}</div>
+      <div class="card"><h3 style="margin-top:0">6. ${T("hw_cards")}</h3><p class="muted" style="font-size:.85rem">${T("hw_cards_help")}</p></div>
+    </div>`;
+  const drawReaders = d => { const p = d.pcsc;
+    $("hw_r").innerHTML = !p.available ? `<p class="warnc">${T("pcsc_off")}</p>` : p.readers.length ? p.readers.map(r => `<div class="row between"><span>${esc(r.name)}</span>
+      <span class="pill ${r.card ? "ok" : ""}">${r.card ? T(r.hint === "contactless" ? "card_contactless" : "card_contact") : T("no_card")}</span></div>`).join("") : `<p class="muted">${T("no_reader")}</p>`; };
+  drawReaders(h);
+  $("hw_rr").onclick = async () => drawReaders(await api("/api/hardware"));
+  let lastMrz = "";
   const t = $("hw_t");
-  const run = async () => { const d = await api("/api/id/mrz", { body: { text: t.value } }).catch(() => null); $("hw_out").textContent = JSON.stringify(d, null, 1); };
-  t.addEventListener("scanned", run); t.addEventListener("input", () => { if (t.value.length > 59) run(); });
+  const run = async () => { const d = await api("/api/id/mrz", { body: { text: t.value } }).catch(() => null);
+    if (!d) return;
+    if (d.ok) { lastMrz = t.value; if ($("hw_chip")) $("hw_chip").disabled = !d.valid_checksums;
+      $("hw_out").innerHTML = `<div class="${d.valid_checksums ? "okc" : "red"}">${d.valid_checksums ? "✓ " + T("doc_read_ok") : "✗ " + T("doc_read_bad")}</div>
+        <div>${esc(d.first_name)} ${esc(d.last_name)} · ${T(d.doc_type)} ${esc(d.doc_number)} · ${esc(countryName(d.nationality))} ${d.nationality === "PRT" ? "" : `<span class="pill warn">SIBA</span>`}</div>`; }
+    else $("hw_out").innerHTML = `<div class="muted">${T("code_read")}: <b>${esc(t.value.trim())}</b></div>`; };
+  t.addEventListener("scanned", run); t.addEventListener("input", () => { if (t.value.replace(/\s/g, "").length > 59) run(); });
+  if ($("hw_chip")) $("hw_chip").onclick = () => readChip({ mrz: lastMrz }, $("hw_chipres"));
+  if ($("hw_disp")) $("hw_disp").onclick = async () => { const scr = await pywebview.api.screens(); await pywebview.api.open_display(scr.length > 1 ? 1 : 0); };
 }
 async function installUpdate(file) {
   const fd = new FormData(); fd.append("file", file);

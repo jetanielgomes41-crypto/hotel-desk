@@ -6,7 +6,13 @@
   body { font-family: Carlito, Calibri, Arial, sans-serif; font-size: 11pt; color: #000; margin: 0; line-height: 1.15; }
   h1 { font-family: "Prosto One", Calibri, sans-serif; font-weight: 400; font-size: 20pt; margin: 0 0 2pt; }
   h2 { font-family: Catamaran, Calibri, sans-serif; font-weight: 700; font-size: 11pt; margin: 12pt 0 4pt; text-transform: uppercase; letter-spacing: .04em; }
-  .top { display: flex; justify-content: space-between; border-bottom: 2pt solid #FF0000; padding-bottom: 6pt; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 16pt; border-bottom: 2pt solid #000; padding-bottom: 8pt; }
+  .top .logo img { max-height: 22mm; max-width: 70mm; display: block; }
+  .top .info { text-align: right; font-size: 9.5pt; color: #4D4D4D; line-height: 1.3; }
+  .doc { display: flex; justify-content: space-between; align-items: baseline; margin-top: 10pt; gap: 10pt; flex-wrap: wrap; }
+  .doc .title { font-family: "Prosto One", Calibri, sans-serif; font-size: 15pt; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html, body { background: #fff !important; color: #000 !important; }
   .muted { color: #4D4D4D; }
   table { width: 100%; border-collapse: collapse; margin-top: 4pt; }
   th { text-align: left; font-family: Catamaran, Calibri, sans-serif; font-size: 9pt; color: #4D4D4D; border-bottom: 1pt solid #B8B8B8; padding: 3pt 4pt; }
@@ -22,10 +28,13 @@
 <body>
 <button class="print" onclick="window.print()">Imprimir / Print</button>
 <div class="top">
-  <div><h1>{{ s.hotel_name or "Hotel" }}</h1>
-    <div class="muted">{{ s.hotel_address }} {{ s.hotel_postcode }} {{ s.hotel_locality }}<br>NIF {{ s.hotel_nif }} {% if s.rnet_rnal %}· {{ s.rnet_rnal }}{% endif %}</div></div>
-  <div style="text-align:right"><b>Conta / Folio {{ st.code }}</b><br>
-    <span class="muted">Quarto / Room {{ (st.room or {}).get("number", "-") }}<br>{{ dmy(st.arrival) }} → {{ dmy(st.departure) }} ({{ st.nights }})</span></div>
+  <div class="logo">{% if has_logo %}<img src="/api/logo?v={{ logo_v }}" alt="">{% else %}<h1>{{ s.hotel_name or "Hotel" }}</h1>{% endif %}</div>
+  <div class="info">{% if has_logo %}<b>{{ s.hotel_name }}</b><br>{% endif %}{{ s.hotel_address }}<br>{{ s.hotel_postcode }} {{ s.hotel_locality }}<br>
+    {% if s.hotel_phone %}{{ s.hotel_phone }}<br>{% endif %}{% if s.hotel_email %}{{ s.hotel_email }}<br>{% endif %}NIF {{ s.hotel_nif }}{% if s.rnet_rnal %} · {{ s.rnet_rnal }}{% endif %}</div>
+</div>
+<div class="doc">
+  <div><span class="title">Conta / Folio</span> <b>{{ st.code }}</b></div>
+  <div class="muted">Quarto / Room {{ (st.room or {}).get("number", "-") }} · {{ dmy(st.arrival) }} → {{ dmy(st.departure) }} ({{ st.nights }}) · {{ dmy(now_iso) }}</div>
 </div>
 
 <h2>Hóspedes / Guests</h2>

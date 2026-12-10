@@ -79,6 +79,12 @@ CHECK_JS = r"""
     }
     if ((el.classList.contains("lbl") || el.classList.contains("lbl-s")) && el.scrollWidth > el.clientWidth + 1) out.push(`label cut: ${name(el)}`);
   }
+  // 2c. untranslated text: a raw key such as "nav_planning" shown instead of words
+  const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+    const t = n.textContent.trim();
+    if (/^[a-z]+(_[a-z0-9]+)+$/.test(t) && vis(n.parentElement) && !n.parentElement.closest("textarea, pre, code")) out.push(`untranslated: "${t}"`);
+  }
   // 3. sticks out of the window on the right (fixed side menus excluded)
   for (const el of document.querySelectorAll(".card, .room, button, input, select, textarea, table, .modal, h1, h2, .row, .grid")) {
     if (!vis(el)) continue;
@@ -203,7 +209,7 @@ async def run(shots):
                 await pg.fill("#pin", "2468")
                 await pg.keyboard.press("Enter")
                 await pg.wait_for_selector(".side")
-                for v in ["today", "rooms", "stays", "requests", "siba", "catalog", "reports"]:
+                for v in ["today", "planning", "rooms", "stays", "requests", "siba", "catalog", "reports"]:
                     await pg.evaluate(f"ST.view = '{v}'; shell()")
                     await pg.wait_for_timeout(350)
                     await check(v)
@@ -221,6 +227,25 @@ async def run(shots):
                 await check("booking-form")
                 await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); api('/api/stays/{sid}').then(r => guestForm(r.stay, r.stay.guests[0], () => {{}}))")
                 await check("guest-form")
+                await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove()); requestForm()")
+                await pg.wait_for_timeout(400)
+                await check("request-form")
+                await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); openStay({sid}, 'payments')")
+                await pg.wait_for_selector("#pp_pay")
+                await pg.click("#pp_pay")
+                await check("payment-form")
+                await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove())")
+                await pg.evaluate(f"openStay({sid}, 'payments')")
+                await pg.wait_for_selector("#pp_hold")
+                await pg.click("#pp_hold")
+                await check("guarantee-form")
+                await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); openStay({sid}, 'guests')")
+                await pg.wait_for_selector("#s_early")
+                await pg.click("#s_early")
+                await check("early-departure")
+                await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); printUrl('/print/folio/{sid}')")
+                await pg.wait_for_timeout(600)
+                await check("print-preview")
                 await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove()); keyShow({code: '583947', status: 'active', provider: 'manual', valid_from: '2026-12-10T15:00:00', valid_to: '2026-12-13T11:00:00'})")
                 await check("key")
                 # guest-facing screens (the reception computer may open them too)

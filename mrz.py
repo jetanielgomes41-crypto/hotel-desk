@@ -33,7 +33,13 @@ ISO3_TO_2 = {
     "IRQ": "IQ", "JOR": "JO", "LBN": "LB", "SYR": "SY", "LBY": "LY", "RKS": "XK",
 }
 
-ISO2_TO_3 = {v: k for k, v in ISO3_TO_2.items() if k != "RKS"}
+try:
+    from countries_iso import ISO3 as _ALL3, ISO2_TO_3 as _ALL2
+except ImportError:
+    _ALL3, _ALL2 = set(ISO3_TO_2), {}
+ISO2_TO_3 = dict(_ALL2) or {v: k for k, v in ISO3_TO_2.items() if k != "RKS"}
+ISO3_TO_2.update({v: k for k, v in ISO2_TO_3.items()})
+ALL_ISO3 = set(_ALL3) | set(ISO3_TO_2) | set(SPECIAL_COUNTRIES.values())
 COUNTRY_NAMES = {"PORTUGAL": "PRT", "ESPANHA": "ESP", "SPAIN": "ESP", "FRANCA": "FRA", "FRANÇA": "FRA", "FRANCE": "FRA",
                  "ALEMANHA": "DEU", "GERMANY": "DEU", "BRASIL": "BRA", "BRAZIL": "BRA", "SUICA": "CHE", "SUÍÇA": "CHE",
                  "SWITZERLAND": "CHE", "SUISSE": "CHE", "REINO UNIDO": "GBR", "UNITED KINGDOM": "GBR", "UK": "GBR",
@@ -43,7 +49,7 @@ COUNTRY_NAMES = {"PORTUGAL": "PRT", "ESPANHA": "ESP", "SPAIN": "ESP", "FRANCA": 
 
 def normalize_country(value):
     """'PT', 'prt', 'Portugal' -> 'PRT'. Returns '' when it is not a country code the program knows how to read.
-    Three-letter codes are kept as typed (the full ISO list is longer than the table above)."""
+    Three-letter codes must exist in the ISO 3166 list."""
     v = (value or "").strip().upper()
     if not v:
         return ""
@@ -52,7 +58,8 @@ def normalize_country(value):
     if len(v) == 2 and v in ISO2_TO_3:
         return ISO2_TO_3[v]
     if len(v) == 3 and v.isalpha():
-        return SPECIAL_COUNTRIES.get(v, v)
+        v = SPECIAL_COUNTRIES.get(v, v)
+        return v if v in ALL_ISO3 else ""
     if v == "D":
         return "DEU"
     return ""

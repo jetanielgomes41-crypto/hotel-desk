@@ -385,3 +385,89 @@ def test_backup(desk, tmp_path):
     assert len(files) == 2
     with zipfile.ZipFile(tmp_path / files[-1]) as z:
         assert "hotel.db" in z.namelist()
+
+
+def test_siba_from_booking_and_cancel(desk):
+    rid = room_id(desk, "104") if any(r["number"] == "104" for r in desk.get("/api/rooms").json["rooms"]) else None
+    if not rid:
+        tid = desk.get("/api/rooms").json["types"][0]["id"]
+        rid = post(desk, "/api/rooms", {"number": "104", "type_id": tid}).json["id"]
+    a, d = (TODAY + timedelta(days=10)).isoformat(), (TODAY + timedelta(days=12)).isoformat()
+    sid = post(desk, "/api/stays", {"arrival": a, "departure": d, "room_id": rid,
+                                    "guest": {"first_name": "Hans", "last_name": "Weber", "nationality": "Germanyy"}}).json
+    assert sid.get("error") == "country_code"          # a country name the program does not know as typed
+    sid = post(desk, "/api/stays", {"arrival": a, "departure": d, "room_id": rid,
+                                    "guest": {"first_name": "Hans", "last_name": "Weber", "nationality": "DEU"}}).json["id"]
+    items = [x for x in desk.get("/api/siba").json["items"] if x["stay_id"] == sid]
+    assert len(items) == 1 and items[0]["status"] == "expected"
+    assert post(desk, "/api/siba/file", {"ids": [items[0]["id"]]}).json["error"] == "siba_data_missing"
+    st = desk.get(f"/api/stays/{sid}").json["stay"]
+    assert st["guests"][0]["foreign"] is True
+    post(desk, f"/api/stays/{sid}/status", {"status": "cancelled"})
+    assert not [x for x in desk.get("/api/siba").json["items"] if x["stay_id"] == sid]
+
+
+def test_early_departure(desk):
+    tid = desk.get("/api/rooms").json["types"][0]["id"]
+    rid = post(desk, "/api/rooms", {"number": "501", "type_id": tid}).json["id"]
+    sid = post(desk, "/api/stays", {"arrival": (TODAY - timedelta(days=1)).isoformat(), "departure": (TODAY + timedelta(days=3)).isoformat(),
+                                    "room_id": rid, "rate": "100", "guest": {"first_name": "Rui", "last_name": "Costa", "nationality": "PRT",
+                                                                              "doc_number": "12345678", "doc_type": "id_card"}}).json["id"]
+    post(desk, f"/api/stays/{sid}/payments", {"kind": "payment", "method": "cash", "amount": "50"})
+    with core.db(True) as con:                       # arrived yesterday
+        con.execute("UPDATE stays SET arrival=? WHERE id=?", ((TODAY - timedelta(days=1)).isoformat(), sid))
+    w = desk.get(f"/api/stays/{sid}/checkin").json
+    assert "arrival_in_future" not in w["block"], w
+    assert post(desk, f"/api/stays/{sid}/checkin", {"accept_warnings": [x.split(":")[0] for x in w["warn"]]}).status_code == 200
+    rooms_before = len([c for c in desk.get(f"/api/stays/{sid}").json["stay"]["charges"] if c["kind"] == "room" and not c["voided"]])
+    assert rooms_before == 4
+    assert post(desk, f"/api/stays/{sid}/early_departure", {"reason": ""}).json["error"] == "reason_needed"
+    r = post(desk, f"/api/stays/{sid}/early_departure", {"reason": "family matter"})
+    assert r.status_code == 200 and r.json["nights_removed"] == 3 and r.json["departure"] == TODAY.isoformat()
+    st = desk.get(f"/api/stays/{sid}").json["stay"]
+    assert len([c for c in st["charges"] if c["kind"] == "room" and not c["voided"]]) == 1
+    assert post(desk, f"/api/stays/{sid}/early_departure", {"reason": "again"}).json["error"] == "not_earlier"
+
+
+def test_planning_reports_logo_chip(desk):
+    p = desk.get(f"/api/planning?from={(TODAY - timedelta(days=2)).isoformat()}&days=14").json
+    assert p["days"] == 14 and p["rooms"] and any(s["status"] == "in" for s in p["stays"])
+    r = desk.get(f"/api/reports?from={(TODAY - timedelta(days=5)).isoformat()}&to={(TODAY + timedelta(days=5)).isoformat()}").json
+    for k in ("occupancy", "adr", "revpar", "occupancy_days", "pay_by_method", "cash_days", "owed", "siba_late", "sources"):
+        assert k in r
+    assert len(r["occupancy_days"]) == 11
+    x = desk.get(f"/api/reports/excel?from={TODAY.isoformat()}&to={TODAY.isoformat()}")
+    assert x.status_code == 200 and x.data[:2] == b"PK"
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 120), "red").save(buf, "PNG")
+    buf.seek(0)
+    assert desk.post("/api/logo", headers=H, data={"file": (buf, "logo.png")}).status_code == 200
+    assert desk.get("/api/logo").status_code == 200
+    sid = desk.get("/api/stays?status=out").json["stays"][0]["id"]
+    assert "/api/logo" in desk.get(f"/print/folio/{sid}").data.decode()
+    c = post(desk, "/api/id/chip", {"mrz": "nonsense"}).json
+    assert c["ok"] is False and c["error"] in ("mrz_needed", "pyscard_missing", "no_reader")
+    assert desk.get("/api/qr.svg?t=https://example.com/pay").data.startswith(b"<?xml") or b"<svg" in desk.get("/api/qr.svg?t=x").data
+
+
+def test_paylink_with_fake_stripe(desk, monkeypatch):
+    import payments
+    calls = []
+
+    def fake(self, method, path, data=None):
+        calls.append((method, path, data))
+        if path == "/checkout/sessions":
+            return {"id": "cs_test_1", "url": "https://checkout.stripe.com/c/pay/cs_test_1"}
+        return {"payment_status": "paid", "status": "complete", "amount_total": 5000}
+    monkeypatch.setattr(payments.Stripe, "_call", fake)
+    post(desk, "/api/settings", {"stripe_secret": "sk_test_x"})
+    sid = desk.get("/api/stays?status=in").json["stays"][0]["id"]
+    r = post(desk, f"/api/stays/{sid}/paylink", {"amount": "50"})
+    assert r.status_code == 200 and r.json["url"].startswith("https://checkout.stripe.com"), r.json
+    assert calls[0][2]["payment_method_types[1]"] == "mb_way" and calls[0][2]["payment_method_types[2]"] == "multibanco"
+    pid = [p for p in desk.get(f"/api/stays/{sid}").json["stay"]["payments"] if p["provider"] == "stripe_link"][0]["id"]
+    assert post(desk, f"/api/stays/{sid}/paylink", {"action": "check", "payment_id": pid}).json["paid"] is True
+    p = [p for p in desk.get(f"/api/stays/{sid}").json["stay"]["payments"] if p["id"] == pid][0]
+    assert p["status"] == "done" and p["amount_cents"] == 5000

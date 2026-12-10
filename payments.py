@@ -131,6 +131,37 @@ class Stripe:
         return self._call("POST", f"/payment_intents/{ref}/cancel")
 
 
+class StripeLink:
+    """Payment link for MB WAY, Multibanco and card (Stripe Checkout). The guest opens it on his phone (QR code on
+    the screen, or sent by email/WhatsApp) and pays there. No card machine needed. Not for guarantees: MB WAY and
+    Multibanco cannot be held and charged later."""
+    API = "https://api.stripe.com/v1"
+
+    def __init__(self, s):
+        self.key = s.get("stripe_secret")
+        if not self.key:
+            raise PaymentError("stripe_not_configured")
+
+    def _call(self, method, path, data=None):
+        return Stripe._call(self, method, path, data)
+
+    def create(self, amount_cents, stay_code, description, email=""):
+        data = {"mode": "payment", "success_url": "https://checkout.stripe.com/success", "cancel_url": "https://checkout.stripe.com/cancel",
+                "line_items[0][price_data][currency]": "eur", "line_items[0][price_data][unit_amount]": amount_cents,
+                "line_items[0][price_data][product_data][name]": description[:120], "line_items[0][quantity]": 1,
+                "payment_method_types[0]": "card", "payment_method_types[1]": "mb_way",
+                "payment_method_types[2]": "multibanco", "metadata[stay]": stay_code, "client_reference_id": stay_code}
+        if email:
+            data["customer_email"] = email
+        r = self._call("POST", "/checkout/sessions", data)
+        return {"provider_ref": r["id"], "url": r["url"]}
+
+    def status(self, ref):
+        r = self._call("GET", f"/checkout/sessions/{ref}")
+        return {"paid": r.get("payment_status") == "paid", "status": r.get("status"), "payment_status": r.get("payment_status"),
+                "amount": r.get("amount_total")}
+
+
 def provider(s):
     if (s.get("payment_provider") or "manual") == "stripe":
         return Stripe(s)

@@ -2,11 +2,14 @@
 <title>Hotel Desk · kiosk</title><link rel="stylesheet" href="/static/fonts.css"><link rel="stylesheet" href="/static/style.css">
 <link rel="icon" href="/static/icon-192.png"></head>
 <body class="kiosk"><div class="kwrap" id="root"></div>
+<script src="/static/countries.js"></script>
 <script src="/static/i18n.js"></script>
 <script>
 // Self check-in / check-out. Runs full screen on a touch screen (kiosk, tablet) with an MRZ reader and/or a QR reader.
 // The guest never sees other guests' data, and everything that needs judgement sends them to the desk.
 const K = k => (KIOSK[LANG] && KIOSK[LANG][k]) || KIOSK.en[k] || k;
+function countryOpts(sel) { const col = { pt: 2, en: 3, fr: 4, es: 5 }[LANG] || 3;
+  return COUNTRIES.slice().sort((a, b) => a[col].localeCompare(b[col])).map(c => `<option value="${c[0]}" ${c[0] === sel ? "selected" : ""}>${esc(c[col])}</option>`).join(""); }
 let S = {}, stay = null, mode = "", idleT = null, onScan = null, pad = null;
 const $ = id => document.getElementById(id);
 const root = () => $("root");
@@ -16,7 +19,7 @@ function resetIdle() { clearTimeout(idleT); idleT = setTimeout(home, (S.kiosk_id
 scannerListener(text => { if (onScan) onScan(text); });
 
 function header(back) {
-  return `<div class="khead"><h1>${esc(S.hotel_name || "")}</h1><div class="langs row">
+  return `<div class="khead"><h1>${S.logo_set ? `<img class="klogo" src="/api/logo?v=${encodeURIComponent(S.logo_set)}" alt="${esc(S.hotel_name || "")}">` : esc(S.hotel_name || "")}</h1><div class="langs row">
     ${(S.kiosk_langs || ["pt", "en", "fr", "es"]).filter(l => KIOSK[l]).map(l => `<button data-l="${l}" class="${l === LANG ? "primary" : "ghost"}">${l.toUpperCase()}</button>`).join("")}
     ${back ? `<button class="ghost" id="home">✕</button>` : ""}</div></div>`;
 }
@@ -72,7 +75,7 @@ function guestsStep(msg) {
     <div class="card">${stay.guests.map(g => `<div class="row between"><span>${esc(g.name)}</span>${g.has_doc ? `<span class="pill ok">${K("scanned")}</span>` : ""}</div>`).join("")}</div>
     <div class="scanbar live" id="sb">${K("scan")} (${read}/${adults})</div>
     <div id="extra" class="hide grid g2">
-      <div><label>${K("residence_country")}</label><input id="rc" maxlength="3" autocapitalize="characters"></div>
+      <div><label>${K("residence_country")}</label><select id="rc">${countryOpts()}</select></div>
       <div><label>${K("residence_place")}</label><input id="rp"></div>
       <div><label>${K("email")}</label><input id="em" type="email"></div>
     </div>

@@ -224,7 +224,7 @@ DEFAULTS = {
     "nuki_token": "",
     "payment_provider": "manual", "preauth_default_cents": 10000, "preauth_per_night_cents": 0,
     "stripe_secret": "", "stripe_reader": "",
-    "terms_text_pt": "", "terms_text_en": "",
+    "terms_text_pt": "", "terms_text_en": "", "logo_set": "",
 }
 
 

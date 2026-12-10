@@ -26,8 +26,9 @@ import locks
 import mrz
 import payments
 import siba
+import emrtd
 
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.2.0"
 
 app = Flask(__name__, template_folder=os.path.join(core.RES_DIR, "templates"), static_folder=None)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=40 * 1024 * 1024,
@@ -306,7 +307,7 @@ def session_info():
                    settings=core.public_settings(s) if g.user else {
                        k: s.get(k) for k in ("hotel_name", "lang", "kiosk_langs", "kiosk_idle_seconds", "currency",
                                              "date_format", "checkin_time", "checkout_time", "terms_text_pt",
-                                             "terms_text_en", "staff_lock_minutes")},
+                                             "terms_text_en", "staff_lock_minutes", "logo_set")},
                    version=APP_VERSION)
 
 
@@ -980,6 +981,7 @@ def _stay_save():
                                b.get("source") or "direct", b.get("notes"), gid, core.now(), core.now())).lastrowid
             if gid:
                 con.execute("INSERT OR IGNORE INTO stay_guests(stay_id, guest_id) VALUES(?,?)", (sid, gid))
+                siba.ensure_rows(con, get_stay(con, sid))
             log(con, "stay_created", "stay", sid, code)
     return jsonify(ok=True, id=sid)
 
@@ -998,7 +1000,8 @@ def stay_full(con, sid):
     st["guests"] = core.rows(con.execute("""SELECT g.*, sg.is_minor FROM guests g JOIN stay_guests sg ON sg.guest_id=g.id
                                             WHERE sg.stay_id=? ORDER BY (g.id = ?) DESC, g.id""", (sid, st["main_guest_id"] or 0)))
     for gu in st["guests"]:
-        gu["siba_missing"] = siba.guest_problems(gu, st) if siba.is_reportable(gu) else []
+        gu["foreign"] = siba.is_reportable(gu)
+        gu["siba_missing"] = siba.guest_problems(gu, st) if gu["foreign"] else []
         gu["files"] = core.rows(con.execute("SELECT id, kind, created, purged FROM guest_files WHERE guest_id=? AND stay_id=?",
                                             (gu["id"], sid)))
     st["keys"] = core.rows(con.execute("SELECT * FROM keys WHERE stay_id=? ORDER BY id DESC", (sid,)))
@@ -1075,8 +1078,8 @@ def stay_add_guest(sid):
             con.execute("UPDATE stays SET main_guest_id=? WHERE id=?", (gid, sid))
         if b.get("main") and not minor:
             con.execute("UPDATE stays SET main_guest_id=? WHERE id=?", (gid, sid))
+        siba.ensure_rows(con, get_stay(con, sid))
         if st["status"] == "in":
-            siba.ensure_rows(con, get_stay(con, sid))
             sync_auto_charges(con, get_stay(con, sid))
         log(con, "guest_on_stay", "stay", sid, f"guest {gid}")
     return jsonify(ok=True, guest_id=gid)
@@ -1088,7 +1091,7 @@ def stay_remove_guest(sid, gid):
     with core.db(True) as con:
         st = get_stay(con, sid)
         con.execute("DELETE FROM stay_guests WHERE stay_id=? AND guest_id=?", (sid, gid))
-        con.execute("DELETE FROM siba WHERE stay_id=? AND guest_id=? AND status='pending'", (sid, gid))
+        con.execute("DELETE FROM siba WHERE stay_id=? AND guest_id=? AND status IN ('expected','pending')", (sid, gid))
         if st["main_guest_id"] == gid:
             r = con.execute("SELECT guest_id FROM stay_guests WHERE stay_id=? AND is_minor=0 LIMIT 1", (sid,)).fetchone()
             con.execute("UPDATE stays SET main_guest_id=? WHERE id=?", (r[0] if r else None, sid))
@@ -1279,6 +1282,8 @@ def terminal(sid):
             con.execute("""INSERT INTO payments(stay_id, kind, method, amount_cents, provider, provider_ref, status, by_user, created)
                            VALUES(?,?,?,?,?,?,?,?,?)""", (sid, "preauth", "card", amount, "stripe", r["provider_ref"],
                                                           "waiting", who(), core.now()))
+            if body().get("card_on_file_consent"):
+                con.execute("UPDATE stays SET card_on_file_consent=? WHERE id=?", (core.now(), sid))
             log(con, "terminal_preauth", "stay", sid, r["provider_ref"])
             return jsonify(r)
         pa = core.one(con.execute("SELECT * FROM payments WHERE id=? AND stay_id=? AND provider='stripe'", (body().get("payment_id"), sid)))
@@ -1309,6 +1314,108 @@ def terminal(sid):
             log(con, "terminal_cancel", "stay", sid, pa["provider_ref"])
             return jsonify(ok=True)
     raise Problem("bad_action")
+
+
+@app.route("/api/stays/<int:sid>/paylink", methods=["POST"])
+@staff("reception")
+def paylink(sid):
+    """Payment link (MB WAY, Multibanco, card) shown as a QR code: create it, or check whether it was paid."""
+    s = core.get_settings()
+    p = payments.StripeLink(s)
+    b = body()
+    with core.db(True) as con:
+        st = get_stay(con, sid)
+        if b.get("action") == "check":
+            row = core.one(con.execute("SELECT * FROM payments WHERE id=? AND stay_id=? AND provider='stripe_link'", (b.get("payment_id"), sid)))
+            if not row:
+                raise Problem("not_found", 404)
+            r = p.status(row["provider_ref"])
+            if r["paid"] and row["status"] != "done":
+                con.execute("UPDATE payments SET status='done', amount_cents=? WHERE id=?", (r["amount"] or row["amount_cents"], row["id"]))
+                log(con, "paylink_paid", "stay", sid, row["provider_ref"])
+            elif r["status"] == "expired" and row["status"] == "waiting":
+                con.execute("UPDATE payments SET status='expired' WHERE id=?", (row["id"],))
+            return jsonify(r)
+        amount = core.cents(b.get("amount"))
+        if amount <= 0:
+            raise Problem("amount_needed")
+        main = core.one(con.execute("SELECT * FROM guests WHERE id=?", (st["main_guest_id"],))) or {}
+        r = p.create(amount, st["code"], f"{s.get('hotel_name') or 'Hotel'} · {st['code']}", main.get("email") or "")
+        con.execute("""INSERT INTO payments(stay_id, kind, method, amount_cents, provider, provider_ref, status, by_user, created, note)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""", (sid, "payment", "link", amount, "stripe_link", r["provider_ref"], "waiting",
+                                                       who(), core.now(), r["url"]))
+        log(con, "paylink_created", "stay", sid, str(amount))
+    return jsonify(r)
+
+
+@app.route("/api/qr.svg")
+def qr_svg():
+    """QR code of a text (payment link, booking code), drawn here so nothing leaves the hotel."""
+    import segno
+    t = (request.args.get("t") or "")[:600]
+    if not t:
+        abort(400)
+    buf = io.BytesIO()
+    segno.make(t, error="m").save(buf, kind="svg", scale=8, border=2, dark="#000000", light="#ffffff")
+    return Response(buf.getvalue(), mimetype="image/svg+xml")
+
+
+@app.route("/api/id/chip", methods=["POST"])
+def id_chip():
+    """Reads the chip of the passport / residence permit on the NFC reader of this computer.
+    Key: the MRZ just scanned, or the document data already saved for a guest (guest_id).
+    The photo is only shown, to compare with the guest's face; it is not stored."""
+    if not (g.user or g.device["kind"] == "kiosk"):
+        return err("login", 401)
+    if not is_local():
+        raise Problem("reader_on_main_computer", 403)
+    import base64
+    b = body()
+    gst = None
+    try:
+        if b.get("guest_id"):
+            with core.db() as con:
+                gst = core.one(con.execute("SELECT * FROM guests WHERE id=?", (int(b["guest_id"]),)))
+            if not gst or not (gst.get("doc_number") and gst.get("birth_date") and gst.get("doc_expiry")):
+                return jsonify(ok=False, error="doc_data_needed")
+            r = emrtd.read_chip(emrtd.bac_key_from_fields(gst["doc_number"], gst["birth_date"], gst["doc_expiry"]),
+                                int(b.get("reader") or 0))
+            c = r["chip"]
+            r["ok"] = True
+            r["matches"] = bool(c.get("ok")) and c.get("doc_number") == gst["doc_number"] and c.get("birth_date") == gst["birth_date"]
+        else:
+            r = emrtd.read_document(b.get("mrz") or "", int(b.get("reader") or 0))
+    except emrtd.ChipError as e:
+        return jsonify(ok=False, error=str(e))
+    if r.get("photo"):
+        r["photo"] = "data:image/jpeg;base64," + base64.b64encode(r["photo"]).decode()
+    chip = r.pop("chip", None) or {}
+    r["chip_data"] = {k: chip.get(k) for k in ("first_name", "last_name", "doc_number", "nationality", "birth_date", "expiry")}
+    with core.db(True) as con:
+        if gst and r["matches"]:
+            con.execute("UPDATE guests SET doc_source='chip', updated=? WHERE id=?", (core.now(), gst["id"]))
+        log(con, "chip_read", "guest" if gst else "id", gst["id"] if gst else None, "match" if r["matches"] else "MISMATCH")
+    return jsonify(r)
+
+
+# ------------------------------------------------------------------ planning (rooms x days)
+
+@app.route("/api/planning")
+@staff("reception")
+def planning():
+    start = core.parse_date(request.args.get("from")) or core.today()
+    days = max(7, min(62, int(request.args.get("days") or 14)))
+    end = (date.fromisoformat(start) + timedelta(days=days)).isoformat()
+    with core.db() as con:
+        rooms_ = core.rows(con.execute("""SELECT r.id, r.number, r.floor, r.hk_status, r.out_of_order, t.name AS type_name
+                                          FROM rooms r LEFT JOIN room_types t ON t.id=r.type_id WHERE r.active=1 ORDER BY r.floor, r.number"""))
+        st = core.rows(con.execute("""SELECT s.id, s.code, s.room_id, s.arrival, s.departure, s.status, s.adults, s.children,
+                    g.first_name || ' ' || COALESCE(g.last_name,'') AS guest FROM stays s LEFT JOIN guests g ON g.id=s.main_guest_id
+                    WHERE s.status IN ('booked','in','out') AND s.arrival < ? AND s.departure > ?""", (end, start)))
+        unassigned = core.rows(con.execute("""SELECT s.id, s.code, s.arrival, s.departure, g.first_name || ' ' || COALESCE(g.last_name,'') AS guest
+                    FROM stays s LEFT JOIN guests g ON g.id=s.main_guest_id WHERE s.status='booked' AND s.room_id IS NULL
+                    AND s.departure > ? ORDER BY s.arrival""", (start,)))
+    return jsonify({"from": start, "days": days, "rooms": rooms_, "stays": st, "unassigned": unassigned, "today": core.today()})
 
 
 # ------------------------------------------------------------------ room checklists (equipment and minibar)
@@ -1534,8 +1641,7 @@ def checkin(sid):
         if body().get("key", True):
             key = locks.issue_key(con, s, st, room, f"{main.get('first_name', '')} {main.get('last_name', '')}".strip(),
                                   method=body().get("key_method") or "code", receiver=body().get("key_receiver") or "")
-        if s.get("siba_on"):
-            siba.ensure_rows(con, st)
+        siba.ensure_rows(con, st)
         log(con, "checkin", "stay", sid, f"room {room['number']}; accepted {sorted(accepted)}")
     return jsonify(ok=True, key=key)
 
@@ -1626,6 +1732,71 @@ def checkout(sid):
     return jsonify(ok=True, keys=revoked)
 
 
+@app.route("/api/stays/<int:sid>/early_departure", methods=["POST"])
+@staff("reception")
+def early_departure(sid):
+    """The guest leaves before the booked date: the departure becomes today (at least one night is kept),
+    the nights not used are removed from the bill, or charged when the hotel's conditions say so. Then the normal
+    check-out runs (room list, payment, keys)."""
+    b = body()
+    reason = str(b.get("reason") or "").strip()
+    if len(reason) < 3:
+        raise Problem("reason_needed")
+    with core.db(True) as con:
+        st = get_stay(con, sid)
+        if st["status"] != "in":
+            raise Problem("stay_not_in_house")
+        new_dep = max(core.today(), (date.fromisoformat(st["arrival"]) + timedelta(days=1)).isoformat())
+        if new_dep >= st["departure"]:
+            raise Problem("not_earlier")
+        lost = core.nights(new_dep, st["departure"])
+        old_dep = st["departure"]
+        con.execute("UPDATE stays SET departure=?, updated=?, notes=COALESCE(notes,'') || ? WHERE id=?",
+                    (new_dep, core.now(), f"\n[{core.today()}] Saída antecipada ({old_dep} → {new_dep}): {reason}", sid))
+        st = get_stay(con, sid)
+        sync_auto_charges(con, st)
+        if b.get("charge_remaining") and lost:
+            con.execute("""INSERT INTO charges(stay_id, day, description, qty, unit_cents, vat_rate, kind, source, by_user, created)
+                           VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (sid, core.today(), f"Noites não utilizadas / Unused nights ({reason[:60]})", lost, st["rate_cents"],
+                         float(core.get_settings(con).get("room_vat", 6)), "room", "early_departure", who(), core.now()))
+        siba.ensure_rows(con, st)
+        log(con, "early_departure", "stay", sid, f"{old_dep} -> {new_dep}, {lost} nights {'charged' if b.get('charge_remaining') else 'removed'}: {reason}")
+    return jsonify(ok=True, departure=new_dep, nights_removed=lost)
+
+
+@app.route("/api/logo", methods=["GET", "POST", "DELETE"])
+def logo():
+    """The hotel's logo for printed documents, the kiosk and the guest screen."""
+    path = os.path.join(core.DATA, "logo.png")
+    if request.method == "GET":
+        if not os.path.exists(path):
+            abort(404)
+        return send_file(path, max_age=0)
+    if not g.user or g.user["role"] != "admin":
+        return err("not_allowed", 403)
+    if request.method == "DELETE":
+        if os.path.exists(path):
+            os.remove(path)
+        return jsonify(ok=True)
+    f = request.files.get("file")
+    if not f:
+        raise Problem("no_file")
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(f.read()))
+        im = im.convert("RGBA")
+        im.thumbnail((900, 360))
+        core.ensure_dirs()
+        im.save(path, "PNG")
+    except Exception:
+        raise Problem("not_image")
+    with core.db(True) as con:
+        core.save_settings(con, {"logo_set": core.now()})
+        log(con, "logo_changed", "settings")
+    return jsonify(ok=True)
+
+
 @app.route("/api/stays/<int:sid>/status", methods=["POST"])
 @staff("reception")
 def stay_status(sid):
@@ -1643,6 +1814,7 @@ def stay_status(sid):
         else:
             raise Problem("bad_status")
         con.execute("UPDATE stays SET status=?, updated=? WHERE id=?", (to, core.now(), sid))
+        siba.ensure_rows(con, get_stay(con, sid))
         log(con, "stay_" + to, "stay", sid)
     return jsonify(ok=True)
 
@@ -1715,7 +1887,9 @@ def print_folio(sid):
             return iso
         y, m, d = iso.split("-")
         return f"{m}/{d}/{y}" if s.get("date_format") == "MM/DD/YYYY" else f"{d}/{m}/{y}"
-    return render_template("folio.html", st=st, s=s, money=core.money, vat_lines=vat_lines, line_total=core.line_total, dmy=dmy)
+    has_logo = os.path.exists(os.path.join(core.DATA, "logo.png"))
+    return render_template("folio.html", st=st, s=s, money=core.money, vat_lines=vat_lines, line_total=core.line_total, dmy=dmy,
+                           has_logo=has_logo, logo_v=s.get("logo_set") or "", now_iso=core.today())
 
 
 # ------------------------------------------------------------------ dashboard
@@ -1766,7 +1940,9 @@ def siba_list():
     with core.db() as con:
         items = core.rows(con.execute("""SELECT si.*, g.first_name, g.last_name, g.nationality, s.code, s.arrival, s.departure
                     FROM siba si JOIN guests g ON g.id=si.guest_id JOIN stays s ON s.id=si.stay_id
-                    ORDER BY si.status='pending' DESC, si.deadline LIMIT 500"""))
+                    WHERE s.status != 'cancelled' AND s.status != 'noshow'
+                    ORDER BY CASE si.status WHEN 'pending' THEN 0 WHEN 'error' THEN 1 WHEN 'expected' THEN 2 ELSE 3 END,
+                    si.deadline LIMIT 500"""))
         for it in items:
             gu = core.one(con.execute("SELECT * FROM guests WHERE id=?", (it["guest_id"],)))
             st = core.one(con.execute("SELECT * FROM stays WHERE id=?", (it["stay_id"],)))
@@ -1779,6 +1955,9 @@ def _siba_batch(con, ids):
     for sid_ in ids:
         row = core.one(con.execute("SELECT * FROM siba WHERE id=?", (sid_,)))
         if not row:
+            continue
+        if row["status"] == "expected":
+            bad.append({"id": sid_, "missing": ["not_checked_in"]})
             continue
         gu = core.one(con.execute("SELECT * FROM guests WHERE id=?", (row["guest_id"],)))
         st = core.one(con.execute("SELECT * FROM stays WHERE id=?", (row["stay_id"],)))
@@ -1853,26 +2032,114 @@ def siba_mark():
 @app.route("/api/reports")
 @staff("admin")
 def reports():
+    """The figures a small hotel looks at: occupancy, average price, revenue per room, what was sold, how it was paid,
+    who comes, from where, what is still owed, and the duties (tourist tax, SIBA on time)."""
     frm = core.parse_date(request.args.get("from")) or date.today().replace(day=1).isoformat()
     to = core.parse_date(request.args.get("to")) or core.today()
+    if to < frm:
+        frm, to = to, frm
+    days = (date.fromisoformat(to) - date.fromisoformat(frm)).days + 1
     with core.db() as con:
-        rooms_n = con.execute("SELECT COUNT(*) FROM rooms WHERE active=1").fetchone()[0]
-        nights_sold = con.execute("""SELECT COUNT(*) FROM charges c JOIN stays s ON s.id=c.stay_id WHERE c.kind='room'
-                                     AND c.voided IS NULL AND c.day BETWEEN ? AND ?""", (frm, to)).fetchone()[0]
-        days = (date.fromisoformat(to) - date.fromisoformat(frm)).days + 1
-        by_kind = core.rows(con.execute("""SELECT kind, SUM(CAST(ROUND(qty * unit_cents) AS INTEGER)) AS total FROM charges
-                    WHERE voided IS NULL AND day BETWEEN ? AND ? GROUP BY kind ORDER BY total DESC""", (frm, to)))
-        minibar = core.rows(con.execute("""SELECT description, SUM(qty) AS qty, SUM(CAST(ROUND(qty * unit_cents) AS INTEGER)) AS total
-                    FROM charges WHERE voided IS NULL AND kind='minibar' AND day BETWEEN ? AND ?
-                    GROUP BY catalog_id ORDER BY qty DESC LIMIT 15""", (frm, to)))
-        damages = core.rows(con.execute("""SELECT c.*, s.code FROM charges c JOIN stays s ON s.id=c.stay_id
-                    WHERE c.kind='damage' AND c.day BETWEEN ? AND ? ORDER BY c.day DESC""", (frm, to)))
-        nationalities = core.rows(con.execute("""SELECT g.nationality, COUNT(*) AS n FROM stay_guests sg JOIN guests g ON g.id=sg.guest_id
-                    JOIN stays s ON s.id=sg.stay_id WHERE s.arrival BETWEEN ? AND ? AND s.status IN ('in','out')
-                    GROUP BY g.nationality ORDER BY n DESC""", (frm, to)))
-    return jsonify({"from": frm, "to": to, "occupancy": round(100 * nights_sold / max(1, rooms_n * days), 1),
-                    "nights_sold": nights_sold, "by_kind": by_kind, "minibar": minibar, "damages": damages,
-                    "nationalities": nationalities})
+        q = lambda sql, *a: core.rows(con.execute(sql, a))
+        one_ = lambda sql, *a: con.execute(sql, a).fetchone()[0] or 0
+        rooms_n = one_("SELECT COUNT(*) FROM rooms WHERE active=1 AND out_of_order=0")
+        room_nights = q("""SELECT c.day, COUNT(*) AS n, SUM(c.unit_cents) AS rev FROM charges c JOIN stays s ON s.id=c.stay_id
+                           WHERE c.kind='room' AND c.voided IS NULL AND c.day BETWEEN ? AND ? GROUP BY c.day""", frm, to)
+        nights_sold = sum(r["n"] for r in room_nights)
+        room_rev = sum(r["rev"] or 0 for r in room_nights)
+        per_day = {r["day"]: r["n"] for r in room_nights}
+        occupancy_days = []
+        d = date.fromisoformat(frm)
+        while d.isoformat() <= to:
+            occupancy_days.append({"day": d.isoformat(), "pct": round(100 * per_day.get(d.isoformat(), 0) / max(1, rooms_n), 1)})
+            d += timedelta(days=1)
+        by_kind = q("""SELECT kind, SUM(CAST(ROUND(qty * unit_cents) AS INTEGER)) AS total FROM charges
+                       WHERE voided IS NULL AND day BETWEEN ? AND ? GROUP BY kind ORDER BY total DESC""", frm, to)
+        total = sum(k["total"] or 0 for k in by_kind)
+        tax_total = sum(k["total"] or 0 for k in by_kind if k["kind"] == "tax")
+        pay_by_method = q("""SELECT COALESCE(NULLIF(card_brand,''), method) AS method, kind,
+                             SUM(CASE WHEN kind='refund' THEN -amount_cents ELSE amount_cents END) AS total, COUNT(*) AS n
+                             FROM payments WHERE status='done' AND kind IN ('payment','capture','refund')
+                             AND substr(created,1,10) BETWEEN ? AND ? GROUP BY 1 ORDER BY total DESC""", frm, to)
+        cash_days = q("""SELECT substr(created,1,10) AS day, method, SUM(CASE WHEN kind='refund' THEN -amount_cents ELSE amount_cents END) AS total
+                         FROM payments WHERE status='done' AND kind IN ('payment','capture','refund') AND substr(created,1,10) BETWEEN ? AND ?
+                         GROUP BY 1, 2 ORDER BY 1 DESC""", frm, to)
+        stays_ = q("""SELECT s.*, r.number AS room FROM stays s LEFT JOIN rooms r ON r.id=s.room_id
+                      WHERE s.arrival BETWEEN ? AND ?""", frm, to)
+        arrived = [x for x in stays_ if x["status"] in ("in", "out")]
+        cancelled = len([x for x in stays_ if x["status"] == "cancelled"])
+        noshow = len([x for x in stays_ if x["status"] == "noshow"])
+        avg_len = round(sum(core.nights(x["arrival"], x["departure"]) for x in arrived) / max(1, len(arrived)), 1)
+        avg_guests = round(sum(x["adults"] + x["children"] for x in arrived) / max(1, len(arrived)), 1)
+        lead = [(date.fromisoformat(x["arrival"]) - date.fromisoformat(x["created"][:10])).days for x in arrived if x.get("created")]
+        sources = {}
+        for x in arrived:
+            sources[x["source"] or "direct"] = sources.get(x["source"] or "direct", 0) + 1
+        by_room = q("""SELECT r.number AS room, COUNT(*) AS nights, SUM(c.unit_cents) AS rev FROM charges c JOIN stays s ON s.id=c.stay_id
+                       JOIN rooms r ON r.id=s.room_id WHERE c.kind='room' AND c.voided IS NULL AND c.day BETWEEN ? AND ?
+                       GROUP BY r.id ORDER BY r.number""", frm, to)
+        minibar = q("""SELECT description, SUM(qty) AS qty, SUM(CAST(ROUND(qty * unit_cents) AS INTEGER)) AS total
+                       FROM charges WHERE voided IS NULL AND kind='minibar' AND day BETWEEN ? AND ?
+                       GROUP BY catalog_id ORDER BY qty DESC LIMIT 15""", frm, to)
+        damages = q("""SELECT c.*, s.code FROM charges c JOIN stays s ON s.id=c.stay_id
+                       WHERE c.kind='damage' AND c.day BETWEEN ? AND ? ORDER BY c.day DESC""", frm, to)
+        nationalities = q("""SELECT g.nationality, COUNT(*) AS n FROM stay_guests sg JOIN guests g ON g.id=sg.guest_id
+                             JOIN stays s ON s.id=sg.stay_id WHERE s.arrival BETWEEN ? AND ? AND s.status IN ('in','out')
+                             GROUP BY g.nationality ORDER BY n DESC""", frm, to)
+        siba_rows = q("""SELECT si.status, si.deadline, si.sent_at FROM siba si JOIN stays s ON s.id=si.stay_id
+                         WHERE s.arrival BETWEEN ? AND ? AND si.status != 'expected'""", frm, to)
+        siba_late = len([x for x in siba_rows if (x["sent_at"] and x["sent_at"][:10] > x["deadline"]) or
+                         (not x["sent_at"] and x["deadline"] < core.today())])
+        owed = []
+        for x in q("SELECT s.id, s.code, s.status, s.departure FROM stays s WHERE s.status IN ('in','out') AND s.departure >= ?",
+                   (date.fromisoformat(frm) - timedelta(days=60)).isoformat()):
+            bal = payments.balance(con, x["id"])
+            if bal["due"] > 0:
+                owed.append({**x, "due": bal["due"]})
+    available = max(1, rooms_n * days)
+    return jsonify({"from": frm, "to": to, "days": days, "rooms": rooms_n,
+                    "occupancy": round(100 * nights_sold / available, 1), "nights_sold": nights_sold,
+                    "adr": int(room_rev / nights_sold) if nights_sold else 0, "revpar": int(room_rev / available),
+                    "room_revenue": room_rev, "total_revenue": total, "tourist_tax": tax_total,
+                    "occupancy_days": occupancy_days, "by_kind": by_kind, "pay_by_method": pay_by_method, "cash_days": cash_days,
+                    "stays": len(arrived), "cancelled": cancelled, "noshow": noshow, "avg_length": avg_len,
+                    "avg_guests": avg_guests, "avg_lead_days": round(sum(lead) / len(lead), 1) if lead else 0,
+                    "sources": sorted(([k, v] for k, v in sources.items()), key=lambda kv: -kv[1]), "by_room": by_room,
+                    "minibar": minibar, "damages": damages, "nationalities": nationalities,
+                    "siba_total": len(siba_rows), "siba_late": siba_late, "owed": owed})
+
+
+@app.route("/api/reports/excel")
+@staff("admin")
+def reports_excel():
+    from openpyxl import Workbook
+    r = reports().get_json()
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Resumo"
+    for k, label in (("from", "De"), ("to", "Até"), ("occupancy", "Ocupação %"), ("nights_sold", "Noites vendidas"),
+                     ("adr", "Preço médio por noite (€)"), ("revpar", "Receita por quarto disponível (€)"),
+                     ("room_revenue", "Receita alojamento (€)"), ("total_revenue", "Receita total (€)"), ("tourist_tax", "Taxa turística (€)"),
+                     ("stays", "Estadias"), ("cancelled", "Canceladas"), ("noshow", "Não compareceram"), ("avg_length", "Duração média (noites)"),
+                     ("avg_lead_days", "Antecedência média da reserva (dias)"), ("siba_late", "Boletins SIBA fora de prazo")):
+        v = r[k]
+        if k in ("adr", "revpar", "room_revenue", "total_revenue", "tourist_tax"):
+            v = round(v / 100, 2)
+        ws.append([label, v])
+    for title, rows_, cols in (("Ocupação por dia", r["occupancy_days"], ("day", "pct")),
+                               ("Pagamentos", r["pay_by_method"], ("method", "n", "total")),
+                               ("Caixa por dia", r["cash_days"], ("day", "method", "total")),
+                               ("Por quarto", r["by_room"], ("room", "nights", "rev")),
+                               ("Nacionalidades", r["nationalities"], ("nationality", "n")),
+                               ("Em dívida", r["owed"], ("code", "status", "departure", "due"))):
+        w = wb.create_sheet(title[:31])
+        w.append(list(cols))
+        for x in rows_:
+            w.append([round(x[c] / 100, 2) if c in ("total", "rev", "due") else x.get(c) for c in cols])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(buf, as_attachment=True, download_name=f"HotelDesk_relatorio_{r['from']}_{r['to']}.xlsx")
 
 
 @app.route("/api/audit")
@@ -2015,6 +2282,7 @@ def kiosk_guest(sid):
                     (sid, gid, 1 if age is not None and age < 18 else 0))
         if not st["main_guest_id"] and not (age is not None and age < 18):
             con.execute("UPDATE stays SET main_guest_id=? WHERE id=?", (gid, sid))
+        siba.ensure_rows(con, get_stay(con, sid))
         log(con, "kiosk_guest", "stay", sid, f"guest {gid}")
         return jsonify(ok=True, stay=kiosk_stay_view(con, get_stay(con, sid)))
 
@@ -2056,8 +2324,7 @@ def kiosk_checkin(sid):
         open_checklist(con, st, "checkin", by_guest=True)
         room = core.one(con.execute("SELECT * FROM rooms WHERE id=?", (st["room_id"],)))
         key = locks.issue_key(con, s, st, room)
-        if s.get("siba_on"):
-            siba.ensure_rows(con, st)
+        siba.ensure_rows(con, st)
         log(con, "kiosk_checkin", "stay", sid, room["number"])
         shown = key["code"] if key and key["status"] == "active" else None
         return jsonify(ok=True, room=room["number"], code=shown, key_status=key["status"] if key else "",

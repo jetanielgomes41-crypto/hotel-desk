@@ -3,6 +3,20 @@
 Each version says how to install it. The UPDATE zip works on a computer that already has the program; the Setup
 file installs or updates.
 
+## V0.2.0
+Main: planning, payments made clear, passport chip, full reports
+- Requests fixed: one form with a searchable list of occupied rooms and of items, quantity buttons and a note; a clear message when no guest is in the hotel
+- SIBA from the booking on: a foreign guest appears as "Previsto" as soon as he is on a booking and becomes "Por enviar" at check-in, with the deadline; Portuguese guests never appear; cancelled bookings drop out. Nationality, document country and residence are picked from a list of all countries by name
+- Payments tab rebuilt: Receive payment (card on the bank terminal, cash, MB WAY, Multibanco, transfer, each with short instructions), Card guarantee with the 3 terminal steps, Refund, and an MB WAY / Multibanco / card payment link shown as a QR code (Stripe)
+- Passport and residence permit chip read on any PC/SC NFC reader (BAC, ICAO 9303): photo shown for the comparison, chip data checked against the document; not stored
+- New Planning screen: rooms by days, click a booking to open it or an empty day to book
+- Reports: occupancy per day, average price per night, revenue per available room, revenue by type and by room, payments by method, daily takings, booking sources, stay length, booking lead, nationalities, tourist tax, SIBA late, amounts owed; Excel export
+- Early departure: departure moved to today, unused nights removed or charged, then the normal check-out
+- Hotel logo (Settings > Hotel): on the left of every printed document with the hotel's details on the right, and on the kiosk
+- Printing opens a preview with its own Print button (the bill printed blank from the program's window)
+- Settings > Readers and screens: a test box for each device (document/QR reader, chip and NFC readers, chip reading, photo reading, screens)
+- Layout check now also catches untranslated texts
+
 ## V0.1.1
 Main: neat layout on every screen size
 - Text and controls follow the size of the display: 14 px on a 1280 laptop, about 16 px on Full HD, 18 px on QHD; the kiosk and guest screen scale with the touch screen

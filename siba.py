@@ -127,17 +127,28 @@ def send(s, inner_xml):
 
 
 def ensure_rows(con, stay):
-    """Creates the pending bulletin of every foreign guest of a stay that has checked in."""
-    if not stay.get("checked_in_at"):
+    """Every foreign guest of a stay gets a bulletin line as soon as he is on the booking:
+    'expected' before check-in (nothing to send yet), 'pending' from check-in, with the legal deadline of
+    3 working days after the real entry. Portuguese guests never get one; cancelled stays lose theirs."""
+    if stay.get("status") in ("cancelled", "noshow"):
+        con.execute("DELETE FROM siba WHERE stay_id=? AND status IN ('expected','pending')", (stay["id"],))
         return
-    deadline = core.add_working_days(stay["checked_in_at"][:10], 3)
+    entered = (stay.get("checked_in_at") or "")[:10]
+    status = "pending" if entered else "expected"
+    deadline = core.add_working_days(entered or stay["arrival"], 3)
     for g in core.rows(con.execute(
             "SELECT g.* FROM guests g JOIN stay_guests sg ON sg.guest_id=g.id WHERE sg.stay_id=?", (stay["id"],))):
         if is_reportable(g):
-            con.execute("INSERT OR IGNORE INTO siba(stay_id, guest_id, status, deadline) VALUES(?,?,?,?)",
-                        (stay["id"], g["id"], "pending", deadline))
+            con.execute("""INSERT INTO siba(stay_id, guest_id, status, deadline) VALUES(?,?,?,?)
+                           ON CONFLICT(stay_id, guest_id) DO UPDATE SET deadline=excluded.deadline,
+                           status=CASE WHEN siba.status IN ('expected','pending') THEN excluded.status ELSE siba.status END""",
+                        (stay["id"], g["id"], status, deadline))
         else:
-            con.execute("DELETE FROM siba WHERE stay_id=? AND guest_id=? AND status='pending'", (stay["id"], g["id"]))
+            con.execute("DELETE FROM siba WHERE stay_id=? AND guest_id=? AND status IN ('expected','pending')",
+                        (stay["id"], g["id"]))
+    ids = [g["guest_id"] for g in con.execute("SELECT guest_id FROM stay_guests WHERE stay_id=?", (stay["id"],))]
+    con.execute(f"DELETE FROM siba WHERE stay_id=? AND status IN ('expected','pending') AND guest_id NOT IN ({','.join('?' * len(ids)) or 'NULL'})",
+                [stay["id"]] + ids)
 
 
 def country_from_mrz(code):

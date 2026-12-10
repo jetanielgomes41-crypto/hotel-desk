@@ -5,6 +5,8 @@ certifi
 truststore
 pyinstaller
 pywebview
+segno
+pycryptodome
 pytest
 # optional, installed separately by the build:
 #   pyscard               smart card / NFC readers (PC/SC)
