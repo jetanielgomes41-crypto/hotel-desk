@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+build/
+dist/
+dist_setup/
+build_info.py
+BUILD.txt
+static/fonts/
+icon.ico
+icon.png
+static/icon-192.png
+data/
+update/
+*.spec
+.pytest_cache/
+devdata/

@@ -1,0 +1,22 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hotel Desk · ligar aparelho</title><link rel="stylesheet" href="/static/fonts.css"><link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/icon-192.png"></head>
+<body class="phone"><div class="kwrap" style="max-width:520px">
+<h1>Hotel Desk</h1>
+<p class="muted">PT: Escreva o código de 6 algarismos que aparece no computador da receção (Definições &gt; Aparelhos).<br>
+EN: Type the 6-digit code shown on the reception computer (Settings &gt; Devices).</p>
+<input id="code" inputmode="numeric" maxlength="6" autocomplete="off" style="font-size:32px;letter-spacing:.3em;text-align:center">
+<button class="primary" id="go">Ligar / Connect</button>
+<div id="msg" class="red"></div>
+</div>
+<script src="/static/i18n.js"></script>
+<script>
+document.getElementById("go").onclick = async () => {
+  const code = document.getElementById("code").value.trim();
+  try {
+    await api("/api/pair", { body: { code, screen: `${screen.width}x${screen.height} ${matchMedia("(pointer: coarse)").matches ? "touch" : "mouse"}` } });
+    location.href = "/";
+  } catch (e) { document.getElementById("msg").textContent = "Código errado ou caducado / Wrong or expired code"; }
+};
+document.getElementById("code").addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("go").click(); });
+</script></body></html>

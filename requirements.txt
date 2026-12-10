@@ -1,0 +1,11 @@
+flask
+openpyxl
+pillow
+certifi
+truststore
+pyinstaller
+pywebview
+pytest
+# optional, installed separately by the build:
+#   pyscard               smart card / NFC readers (PC/SC)
+#   rapidocr_onnxruntime  reading the MRZ from a photo

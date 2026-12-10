@@ -1,0 +1,202 @@
+name: Build Hotel Desk
+# Quota rules (learned on Property Archive and Production Studio):
+# 1. Builds start only when program files change AND the version number in hotel.py is new. Fixing a test, a text
+#    file or pushing twice with the same version costs one cheap Linux check (about 1 minute), no Windows/Mac time.
+# 2. The tests run first on Linux. When they fail, nothing is built.
+# 3. No artifact storage: the build files travel through a temporary staging release, deleted at the end.
+# 4. The Mac build runs only when asked (Actions > Build Hotel Desk > Run workflow > mac: yes). On a private repository
+#    a Mac minute counts 10 times and a Windows minute 2 times against the free monthly minutes.
+# 5. One build at a time; a new push waits and never cancels the version being built.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*.py'
+      - 'templates/**'
+      - 'static/**'
+      - 'installer/**'
+      - 'tools/**'
+      - 'requirements.txt'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: "Also build the Mac version (10x minutes)"
+        type: boolean
+        default: false
+      force:
+        description: "Build even if this version was already published"
+        type: boolean
+        default: false
+permissions:
+  contents: write
+concurrency:
+  group: build
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.v.outputs.go }}
+      ver: ${{ steps.v.outputs.ver }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is this a new version?
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VER=$(grep -oP '^APP_VERSION = "\K[^"]+' hotel.py)
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if [ "${{ inputs.force }}" = "true" ] || ! gh release view "v$VER" > /dev/null 2>&1; then echo "go=yes" >> "$GITHUB_OUTPUT"
+          else echo "go=no" >> "$GITHUB_OUTPUT"; echo "V$VER is already published: nothing to build. Raise APP_VERSION in hotel.py for a new build."; fi
+      - uses: actions/setup-python@v5
+        if: steps.v.outputs.go == 'yes'
+        with:
+          python-version: "3.12"
+      - name: Tests
+        if: steps.v.outputs.go == 'yes'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install flask openpyxl pillow pytest
+          python -m pytest -q tests
+      - name: Temporary staging release (carries the build files between jobs)
+        if: steps.v.outputs.go == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "staging-run${{ github.run_id }}" --prerelease --title "staging (temporary, deleted after the build)" --notes "temporary build files" --target "${{ github.sha }}"
+  windows:
+    needs: check
+    if: needs.check.outputs.go == 'yes'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Fonts, icon, libraries
+        run: |
+          bash tools/get_fonts.sh
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyscard || echo "pyscard not available: card readers will not be listed"
+          python -m pip install rapidocr_onnxruntime || echo "OCR not available: photos of documents will not be read"
+          python tools/make_icon.py
+          python tools/stamp.py
+          mkdir -p vendor
+          curl -L --fail -o vendor/MicrosoftEdgeWebview2Setup.exe "https://go.microsoft.com/fwlink/p/?LinkId=2124703" || echo "WebView2 bootstrapper not downloaded"
+      - name: Build
+        run: |
+          OPT=""
+          python -c "import smartcard" 2>/dev/null && OPT="$OPT --collect-all smartcard"
+          python -c "import rapidocr_onnxruntime" 2>/dev/null && OPT="$OPT --collect-all rapidocr_onnxruntime --collect-all onnxruntime --hidden-import cv2"
+          python -m PyInstaller --noconfirm --onedir --noconsole --name HotelDesk --icon icon.ico \
+            --add-data "templates;templates" --add-data "static;static" --add-data "vendor;vendor" \
+            --collect-all certifi --collect-all openpyxl --collect-all webview --copy-metadata werkzeug --copy-metadata flask \
+            --hidden-import truststore --hidden-import build_info --hidden-import core --hidden-import mrz --hidden-import hardware \
+            --hidden-import locks --hidden-import payments --hidden-import siba --hidden-import hotel --exclude-module pkg_resources $OPT app.py
+      - name: Zip and Setup
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/HotelDesk/* -DestinationPath HotelDesk-Windows.zip
+          $ver = "${{ needs.check.outputs.ver }}"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVer=$ver" installer\setup.iss
+          if ($LASTEXITCODE -ne 0) { throw "Setup build failed" }
+          Move-Item dist_setup\HotelDesk-Setup.exe HotelDesk-Setup.exe
+      - name: Hand the files to the publish job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "staging-run${{ github.run_id }}" HotelDesk-Windows.zip HotelDesk-Setup.exe --clobber
+  mac:
+    needs: check
+    if: needs.check.outputs.go == 'yes' && inputs.mac == true
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build
+        run: |
+          bash tools/get_fonts.sh
+          python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+          python -m pip install pyscard || true
+          python tools/make_icon.py && python tools/stamp.py
+          OPT=""; python -c "import smartcard" 2>/dev/null && OPT="--collect-all smartcard"
+          python -m PyInstaller --noconfirm --onedir --windowed --name "Hotel Desk" --icon icon.png --osx-bundle-identifier com.eigervisuals.hoteldesk \
+            --add-data "templates:templates" --add-data "static:static" --collect-all certifi --collect-all openpyxl --collect-all webview \
+            --copy-metadata werkzeug --copy-metadata flask --hidden-import truststore --hidden-import build_info --hidden-import core \
+            --hidden-import mrz --hidden-import hardware --hidden-import locks --hidden-import payments --hidden-import siba --hidden-import hotel $OPT app.py
+          ditto -c -k --keepParent "dist/Hotel Desk.app" HotelDesk-Mac.zip
+      - name: Hand the zip to the publish job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "staging-run${{ github.run_id }}" HotelDesk-Mac.zip --clobber
+  publish:
+    needs: [check, windows, mac]
+    if: ${{ always() && needs.check.outputs.go == 'yes' && needs.windows.result == 'success' && (needs.mac.result == 'success' || needs.mac.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update package and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VER="${{ needs.check.outputs.ver }}"
+          bash tools/get_fonts.sh && python3 tools/stamp.py
+          mkdir -p pkg && cp core.py mrz.py hardware.py locks.py payments.py siba.py hotel.py BUILD.txt pkg/ && cp -r templates static pkg/
+          (cd pkg && zip -qr "../HotelDesk-V${VER}-UPDATE.zip" .)
+          gh release download "staging-run${{ github.run_id }}" --dir out
+          mv out/HotelDesk-Windows.zip "HotelDesk-V${VER}-FULL-Windows.zip"
+          mv out/HotelDesk-Setup.exe "HotelDesk-V${VER}-Setup-Windows.exe"
+          FILES="HotelDesk-V${VER}-Setup-Windows.exe HotelDesk-V${VER}-FULL-Windows.zip HotelDesk-V${VER}-UPDATE.zip"
+          if [ -f out/HotelDesk-Mac.zip ]; then mv out/HotelDesk-Mac.zip "HotelDesk-V${VER}-FULL-Mac.zip"; FILES="$FILES HotelDesk-V${VER}-FULL-Mac.zip"; fi
+          for f in $FILES; do [ -s "$f" ] || { echo "Missing: $f"; exit 1; }; done
+          SECTION=$(awk -v v="## V${VER}" '$0==v{f=1;next} /^## /{f=0} f' CHANGELOG.md)
+          MAIN=$(printf '%s\n' "$SECTION" | grep -m1 '^Main:' | sed 's/^Main: *//' || true)
+          TITLE="Hotel Desk V${VER}"; [ -n "$MAIN" ] && TITLE="$TITLE - $MAIN"
+          {
+            echo "## $TITLE"; echo; echo "Built $(date -u '+%Y-%m-%d %H:%M') UTC."; echo
+            echo "### Downloads"
+            echo "- **HotelDesk-V${VER}-Setup-Windows.exe**: Windows. Double-click: installs, or updates the installed program (data stays)."
+            echo "- **HotelDesk-V${VER}-FULL-Windows.zip**: the complete program as a folder (USB stick, no Setup)."
+            echo "- **HotelDesk-V${VER}-UPDATE.zip**: only the changed files. Settings > Program > Install an update, or drop it on the window."
+            [ -f "HotelDesk-V${VER}-FULL-Mac.zip" ] && echo "- **HotelDesk-V${VER}-FULL-Mac.zip**: Mac."
+            echo; echo "### What changed"; printf '%s\n' "$SECTION" | grep -v '^Main:'
+          } > notes.md
+          gh release delete "v${VER}" --yes --cleanup-tag || true
+          gh release create "v${VER}" $FILES --title "$TITLE" --target "${{ github.sha }}" --latest --notes-file notes.md
+  cleanup:
+    needs: [check, publish]
+    if: ${{ always() && needs.check.outputs.go == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Remove the staging release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release delete "staging-run${{ github.run_id }}" --yes --cleanup-tag || true

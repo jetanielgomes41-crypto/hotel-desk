@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="pt"><head><meta charset="utf-8"><title>Conta {{ st.code }}</title>
+<link rel="stylesheet" href="/static/fonts.css">
+<style>
+  @page { size: A4; margin: 16mm 14mm; }
+  body { font-family: Carlito, Calibri, Arial, sans-serif; font-size: 11pt; color: #000; margin: 0; line-height: 1.15; }
+  h1 { font-family: "Prosto One", Calibri, sans-serif; font-weight: 400; font-size: 20pt; margin: 0 0 2pt; }
+  h2 { font-family: Catamaran, Calibri, sans-serif; font-weight: 700; font-size: 11pt; margin: 12pt 0 4pt; text-transform: uppercase; letter-spacing: .04em; }
+  .top { display: flex; justify-content: space-between; border-bottom: 2pt solid #FF0000; padding-bottom: 6pt; }
+  .muted { color: #4D4D4D; }
+  table { width: 100%; border-collapse: collapse; margin-top: 4pt; }
+  th { text-align: left; font-family: Catamaran, Calibri, sans-serif; font-size: 9pt; color: #4D4D4D; border-bottom: 1pt solid #B8B8B8; padding: 3pt 4pt; }
+  td { padding: 3pt 4pt; border-bottom: .5pt solid #e4e4e4; vertical-align: top; }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  .void td { color: #B8B8B8; text-decoration: line-through; }
+  .tot td { font-weight: 700; border-bottom: none; }
+  .notice { margin-top: 14pt; padding: 6pt 8pt; border: 1.5pt solid #000; font-weight: 700; text-align: center; }
+  .print { position: fixed; right: 12px; bottom: 12px; }
+  @media screen { body { max-width: 820px; margin: 24px auto; padding: 0 20px; } }
+  @media print { .print { display: none; } }
+</style></head>
+<body>
+<button class="print" onclick="window.print()">Imprimir / Print</button>
+<div class="top">
+  <div><h1>{{ s.hotel_name or "Hotel" }}</h1>
+    <div class="muted">{{ s.hotel_address }} {{ s.hotel_postcode }} {{ s.hotel_locality }}<br>NIF {{ s.hotel_nif }} {% if s.rnet_rnal %}· {{ s.rnet_rnal }}{% endif %}</div></div>
+  <div style="text-align:right"><b>Conta / Folio {{ st.code }}</b><br>
+    <span class="muted">Quarto / Room {{ (st.room or {}).get("number", "-") }}<br>{{ dmy(st.arrival) }} → {{ dmy(st.departure) }} ({{ st.nights }})</span></div>
+</div>
+
+<h2>Hóspedes / Guests</h2>
+<div>{% for gu in st.guests %}{{ gu.first_name or "" }} {{ gu.last_name or "" }}{% if gu.nif %} · NIF {{ gu.nif }}{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
+
+<h2>Consumos / Charges</h2>
+<table>
+  <tr><th>Data</th><th>Descrição / Description</th><th class="n">Qtd</th><th class="n">Preço</th><th class="n">IVA</th><th class="n">Total</th></tr>
+  {% for c in st.charges %}
+  <tr class="{{ 'void' if c.voided else '' }}"><td>{{ dmy(c.day) }}</td><td>{{ c.description }}{% if c.after_departure %} <span class="muted">(após a saída / after departure)</span>{% endif %}</td>
+    <td class="n">{{ '%g' % c.qty }}</td><td class="n">{{ money(c.unit_cents) }}</td><td class="n">{{ '%g' % c.vat_rate }}%</td>
+    <td class="n">{{ money(line_total(c.qty, c.unit_cents)) }}</td></tr>
+  {% endfor %}
+  <tr class="tot"><td></td><td>Total</td><td></td><td></td><td></td><td class="n">{{ money(st.balance.charges) }}</td></tr>
+</table>
+
+<h2>IVA incluído / VAT included</h2>
+<table>{% for v in vat_lines %}<tr><td>{{ '%g' % v.rate }}%</td><td class="n">base {{ money(v.gross - v.tax) }}</td><td class="n">IVA {{ money(v.tax) }}</td></tr>{% endfor %}</table>
+
+<h2>Pagamentos / Payments</h2>
+<table>
+  {% for p in st.payments if p.kind in ('payment','capture','refund') %}
+  <tr><td>{{ dmy(p.created) }}</td><td>{{ {'payment':'Pagamento','capture':'Pagamento (cartão)','refund':'Reembolso'}[p.kind] }} {{ p.card_brand or p.method }} {% if p.card_last4 %}•••• {{ p.card_last4 }}{% endif %}</td>
+    <td class="n">{{ money(-p.amount_cents if p.kind == 'refund' else p.amount_cents) }}</td></tr>
+  {% endfor %}
+  <tr class="tot"><td></td><td>Em dívida / Balance due</td><td class="n">{{ money(st.balance.due) }}</td></tr>
+</table>
+
+{% if st.external_invoice %}<p>Fatura / Invoice: <b>{{ st.external_invoice }}</b></p>{% endif %}
+<div class="notice">Este documento não serve de fatura · This document is not an invoice</div>
+<p class="muted" style="font-size:8pt;margin-top:10pt">A fatura é emitida em programa certificado pela AT. Hotel Desk by Eiger Visuals.</p>
+</body></html>

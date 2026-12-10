@@ -1,0 +1,43 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hotel Desk · guest</title><link rel="stylesheet" href="/static/fonts.css"><link rel="stylesheet" href="/static/style.css"></head>
+<body class="kiosk"><div class="kwrap" id="root"></div>
+<script src="/static/i18n.js"></script>
+<script>
+// Guest display: a second screen (HDMI / USB-C) or a tablet facing the guest at the desk.
+let shownTs = 0, pad = null;
+const K = k => (KIOSK[LANG] && KIOSK[LANG][k]) || KIOSK.en[k] || k;
+async function poll() {
+  try {
+    const d = await api("/api/display/state" + location.search);
+    const v = d.view;
+    if (!v) { if (shownTs !== -1) { shownTs = -1; idle(); } }
+    else if (v.ts !== shownTs) { shownTs = v.ts; show(v); }
+  } catch (e) {}
+  setTimeout(poll, 1500);
+}
+function idle() { document.getElementById("root").innerHTML = `<div style="margin:auto;text-align:center"><h1 style="font-size:46px">${esc(S.hotel_name || "")}</h1><p class="muted">${K("nothing_shown")}</p></div>`; }
+function show(v) {
+  LANG = KIOSK[v.lang] ? v.lang : "en";
+  const ask = new Set(v.ask || []);
+  document.getElementById("root").innerHTML = `
+    <div class="khead"><h1>${K("welcome")}</h1><div class="langs row">${Object.keys(KIOSK).map(l => `<button data-l="${l}" class="${l === LANG ? "primary" : ""}">${l.toUpperCase()}</button>`).join("")}</div></div>
+    <div class="card"><div class="row between"><div>${v.guests.map(g => esc(g.name) + (g.doc ? ` <span class="muted">··${esc(g.doc)}</span>` : "")).join("<br>")}</div>
+      <div style="text-align:right">${fmtDate(v.arrival)} → ${fmtDate(v.departure)}<br>${v.room ? K("room") + " " + esc(v.room) : ""}</div></div></div>
+    ${ask.has("terms") ? `<label class="inline"><input type="checkbox" id="terms"> ${K("terms")}</label><div class="muted" style="font-size:16px;max-height:160px;overflow:auto">${esc(S["terms_text_" + LANG] || S.terms_text_en || "")}</div>` : ""}
+    ${ask.has("card") ? `<label class="inline"><input type="checkbox" id="card"> ${K("card")}</label>` : ""}
+    ${ask.has("copy") ? `<label class="inline"><input type="checkbox" id="copy"> ${K("copy")}</label>` : ""}
+    ${ask.has("sign") ? `<div><label>${K("sign")}</label><canvas class="sig" id="sig"></canvas><button class="ghost small" id="clr">${K("clear")}</button></div>` : ""}
+    <div class="row end"><button class="primary" id="ok">${K("done")}</button></div>`;
+  document.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { v.lang = b.dataset.l; show(v); });
+  if (ask.has("sign")) { pad = signaturePad(document.getElementById("sig")); document.getElementById("clr").onclick = () => pad.clear(); }
+  document.getElementById("ok").onclick = async () => {
+    const val = id => { const el = document.getElementById(id); return el ? el.checked : false; };
+    if (ask.has("terms") && !val("terms")) { toast(K("terms"), true); return; }
+    await api("/api/display/answer", { body: { stay_id: v.stay_id, terms: val("terms"), card: val("card"), copy: val("copy"),
+      signature: pad && !pad.empty() ? pad.data() : null } });
+    document.getElementById("root").innerHTML = `<div style="margin:auto"><h1 style="font-size:46px">${K("bye").split("!")[0]}</h1></div>`;
+  };
+}
+let S = {};
+api("/api/session").then(s => { S = s.settings || {}; LANG = S.lang || "pt"; idle(); poll(); });
+</script></body></html>

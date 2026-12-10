@@ -1,0 +1,179 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Hotel Desk · kiosk</title><link rel="stylesheet" href="/static/fonts.css"><link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/icon-192.png"></head>
+<body class="kiosk"><div class="kwrap" id="root"></div>
+<script src="/static/i18n.js"></script>
+<script>
+// Self check-in / check-out. Runs full screen on a touch screen (kiosk, tablet) with an MRZ reader and/or a QR reader.
+// The guest never sees other guests' data, and everything that needs judgement sends them to the desk.
+const K = k => (KIOSK[LANG] && KIOSK[LANG][k]) || KIOSK.en[k] || k;
+let S = {}, stay = null, mode = "", idleT = null, onScan = null, pad = null;
+const $ = id => document.getElementById(id);
+const root = () => $("root");
+
+function resetIdle() { clearTimeout(idleT); idleT = setTimeout(home, (S.kiosk_idle_seconds || 90) * 1000); }
+["pointerdown", "keydown"].forEach(ev => window.addEventListener(ev, resetIdle, true));
+scannerListener(text => { if (onScan) onScan(text); });
+
+function header(back) {
+  return `<div class="khead"><h1>${esc(S.hotel_name || "")}</h1><div class="langs row">
+    ${(S.kiosk_langs || ["pt", "en", "fr", "es"]).filter(l => KIOSK[l]).map(l => `<button data-l="${l}" class="${l === LANG ? "primary" : "ghost"}">${l.toUpperCase()}</button>`).join("")}
+    ${back ? `<button class="ghost" id="home">✕</button>` : ""}</div></div>`;
+}
+function wire(again) {
+  document.querySelectorAll("[data-l]").forEach(b => b.onclick = () => { LANG = b.dataset.l; again(); });
+  if ($("home")) $("home").onclick = home;
+}
+
+function home() {
+  stay = null; mode = ""; onScan = null; LANG = S.lang || "pt";
+  root().innerHTML = header(false) + `<h2 style="font-size:40px;margin-top:40px">${K("welcome")}</h2>
+    <div class="kbig"><button class="primary" id="ci">${K("checkin")}</button><button id="co">${K("checkout")}</button></div>`;
+  wire(home);
+  $("ci").onclick = () => find("in"); $("co").onclick = () => find("out");
+}
+
+function find(m) {
+  mode = m;
+  root().innerHTML = header(true) + `<h2>${K(m === "in" ? "checkin" : "checkout")}</h2>
+    <div class="scanbar live">${K("scan")}</div>
+    <label>${K("code")}</label><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false">
+    <label>${K("last_name")}</label><input id="last" autocomplete="off" spellcheck="false">
+    <div id="msg" class="red"></div>
+    <div class="row end"><button class="primary" id="go">${K("find")}</button></div>`;
+  wire(() => find(m));
+  $("code").focus();
+  const go = async (payload) => {
+    try {
+      const r = await api("/api/kiosk/find", { body: payload });
+      stay = r.stay;
+      if (m === "in") {
+        if (stay.status !== "booked") { $("msg").textContent = K("go_desk"); return; }
+        guestsStep();
+      } else {
+        if (stay.status !== "in") { $("msg").textContent = K("go_desk"); return; }
+        checkoutStep();
+      }
+    } catch (e) { $("msg").textContent = e.status === 429 ? K("go_desk") : K("not_found"); }
+  };
+  $("go").onclick = () => go({ code: $("code").value, last_name: $("last").value });
+  $("last").addEventListener("keydown", e => { if (e.key === "Enter") $("go").click(); });
+  onScan = text => {
+    const t = text.replace(/\s/g, "");
+    if (t.length >= 60 && t.includes("<")) go({ mrz: text });           // a document: find the booking by it
+    else { $("code").value = t.toUpperCase(); $("last").focus(); }     // a QR / barcode with the booking code
+  };
+}
+
+function guestsStep(msg) {
+  const adults = stay.adults || 1;
+  const read = stay.guests.filter(g => g.has_doc && !g.minor).length;
+  root().innerHTML = header(true) + `<h2>${K("scan")}</h2><p class="muted">${K("scan_each")}</p>
+    <div class="card">${stay.guests.map(g => `<div class="row between"><span>${esc(g.name)}</span>${g.has_doc ? `<span class="pill ok">${K("scanned")}</span>` : ""}</div>`).join("")}</div>
+    <div class="scanbar live" id="sb">${K("scan")} (${read}/${adults})</div>
+    <div id="extra" class="hide grid g2">
+      <div><label>${K("residence_country")}</label><input id="rc" maxlength="3" autocapitalize="characters"></div>
+      <div><label>${K("residence_place")}</label><input id="rp"></div>
+      <div><label>${K("email")}</label><input id="em" type="email"></div>
+    </div>
+    <details><summary class="muted" style="font-size:16px">${K("type_mrz")}</summary><textarea id="mrzt" rows="3" style="font-family:monospace" data-scan="keep"></textarea>
+      <button class="small" id="mrzgo">${K("next")}</button></details>
+    <div id="msg" class="red">${msg ? esc(msg) : ""}</div>
+    <div class="row end"><button class="primary" id="next" ${read >= 1 ? "" : "disabled"}>${K("next")}</button></div>`;
+  wire(() => guestsStep());
+  let pending = null;
+  const send = async () => {
+    try {
+      const r = await api(`/api/kiosk/${stay.id}/guest`, { body: { mrz: pending.text, residence_country: $("rc").value,
+        residence_place: $("rp").value, email: $("em").value, lang: LANG } });
+      stay = r.stay; guestsStep();
+    } catch (e) { $("msg").textContent = e.message === "document_expired" ? K("doc_expired") : (e.message === "kiosk_not_today" ? K("go_desk") : K("bad_doc")); }
+  };
+  onScan = async text => {
+    try {
+      const d = await api("/api/id/mrz", { body: { text } });
+      if (!d.ok || !d.valid_checksums) { $("msg").textContent = K("bad_doc"); return; }
+      if (d.expired) { $("msg").textContent = K("doc_expired"); return; }
+      pending = { text, d };
+      // residence: a Portuguese document holder usually lives in Portugal; foreigners must say where they live (SIBA)
+      $("extra").classList.remove("hide"); $("rc").value = d.nationality; $("rp").focus();
+      $("sb").textContent = `${d.first_name} ${d.last_name}`.trim() + " ✓";
+      $("next").disabled = false;
+      $("next").onclick = send;
+    } catch (e) { $("msg").textContent = K("bad_doc"); }
+  };
+  $("mrzgo").onclick = () => onScan($("mrzt").value);
+  $("next").onclick = () => pending ? send() : termsStep();
+}
+
+function termsStep() {
+  onScan = null;
+  root().innerHTML = header(true) + `<h2>${K("checkin")}</h2>
+    <div class="muted" style="font-size:17px;max-height:220px;overflow:auto;white-space:pre-wrap">${esc(S["terms_text_" + LANG] || S.terms_text_en || S.terms_text_pt || "")}</div>
+    <label class="inline"><input type="checkbox" id="terms"> ${K("terms")}</label>
+    <label class="inline"><input type="checkbox" id="card"> ${K("card")}</label>
+    <label>${K("sign")}</label><canvas class="sig" id="sig"></canvas>
+    <div class="row between"><button class="ghost" id="clr">${K("clear")}</button><button class="primary" id="go">${K("done")}</button></div>
+    <div id="msg" class="red"></div>`;
+  wire(termsStep);
+  pad = signaturePad($("sig"));
+  $("clr").onclick = () => pad.clear();
+  $("go").onclick = async () => {
+    if (!$("terms").checked) { $("msg").textContent = K("terms"); return; }
+    if (pad.empty()) { $("msg").textContent = K("sign"); return; }
+    $("go").disabled = true;
+    try {
+      const r = await api(`/api/kiosk/${stay.id}/checkin`, { body: { terms_accepted: true, card_consent: $("card").checked, signature: pad.data() } });
+      if (!r.ok) return desk(r.reasons);
+      root().innerHTML = header(false) + `<h2>${K("room")}</h2><div class="code" style="font-size:90px">${esc(r.room)}</div>
+        ${r.code ? `<h3>${K("your_code")}</h3><div class="code" style="font-size:70px">${esc(r.code)}</div>
+        <p class="muted">${K("valid_until")} ${fmtDate(r.valid_to)} ${esc((r.valid_to || "").slice(11, 16))}</p>` : `<p>${K("go_desk")}</p>`}
+        <div class="row end"><button class="primary" id="fin">${K("done")}</button></div>`;
+      wire(() => {}); $("fin").onclick = home;
+      clearTimeout(idleT); idleT = setTimeout(home, 60000);
+    } catch (e) { desk([e.message]); }
+  };
+}
+
+async function checkoutStep() {
+  onScan = null;
+  const d = await api(`/api/kiosk/${stay.id}/checkout`);
+  const nm = it => it["name_" + LANG] || it.name_en || it.name_pt;
+  const taken = {};
+  const draw = () => {
+    const extra = d.minibar.reduce((a, it) => a + (taken[it.catalog_id] || 0) * it.price_cents, 0);
+    root().innerHTML = header(true) + `<h2>${K("checkout")} · ${K("room")} ${esc(stay.room || "")}</h2>
+      ${d.minibar.length ? `<h3>${K("minibar")}</h3><div class="card">${d.minibar.map(it => `<div class="row between">
+        <span>${esc(nm(it))} <span class="muted">${eur(it.price_cents)}</span></span>
+        <span class="row"><button data-m="${it.catalog_id}" data-d="-1">−</button><b style="min-width:40px;text-align:center">${taken[it.catalog_id] || 0}</b>
+        <button data-m="${it.catalog_id}" data-d="1">+</button></span></div>`).join("")}</div>` : ""}
+      <div class="card">${d.charges.map(c => `<div class="row between"><span>${esc(c.description)}</span><span>${eur(c.total)}</span></div>`).join("")}
+        <div class="row between" style="font-weight:700;margin-top:8px"><span>${K("total")}</span><span>${eur(d.balance.due + extra)}</span></div></div>
+      <div id="msg" class="red"></div>
+      <div class="row end"><button class="primary" id="go">${K("checkout")}</button></div>`;
+    wire(draw);
+    document.querySelectorAll("[data-m]").forEach(b => b.onclick = () => {
+      const id = b.dataset.m, it = d.minibar.find(x => String(x.catalog_id) === id);
+      taken[id] = Math.max(0, Math.min(it.qty, (taken[id] || 0) + Number(b.dataset.d))); draw(); });
+    $("go").onclick = async () => {
+      $("go").disabled = true;
+      try {
+        const r = await api(`/api/kiosk/${stay.id}/checkout`, { body: { minibar: taken } });
+        if (!r.ok) return desk(r.reasons);
+        root().innerHTML = header(false) + `<h2 style="font-size:44px;margin-top:60px">${K("bye")}</h2>`;
+        wire(() => {}); clearTimeout(idleT); idleT = setTimeout(home, 8000);
+      } catch (e) { desk([e.message]); }
+    };
+  };
+  draw();
+}
+
+function desk(reasons) {
+  root().innerHTML = header(true) + `<h2 style="font-size:40px;margin-top:40px">${K("go_desk")}</h2>
+    <p class="muted" style="font-size:16px">${(reasons || []).map(TW).map(esc).join(" · ")}</p>
+    <div class="row end"><button class="primary" id="fin">${K("done")}</button></div>`;
+  wire(() => desk(reasons)); $("fin").onclick = home;
+}
+
+api("/api/session").then(s => { S = s.settings || {}; LANG = S.lang || "pt"; home(); });
+</script></body></html>
