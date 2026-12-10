@@ -197,6 +197,7 @@ async function viewToday() {
   if ($("nb")) $("nb").onclick = () => bookingForm();
   if (can("reception")) {
     const [a, dp] = await Promise.all([api("/api/stays?view=arrivals"), api("/api/stays?view=departures")]);
+    if (!$("arr") || !$("dep")) return;                 // another screen was opened meanwhile
     $("arr").innerHTML = stayTable(a.stays); $("dep").innerHTML = stayTable(dp.stays);
     m.querySelectorAll("tr[data-sid]").forEach(tr => tr.onclick = () => openStay(Number(tr.dataset.sid)));
   }
