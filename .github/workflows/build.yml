@@ -117,7 +117,7 @@ jobs:
             --add-data "templates;templates" --add-data "static;static" --add-data "vendor;vendor" \
             --collect-all certifi --collect-all openpyxl --collect-all webview --copy-metadata werkzeug --copy-metadata flask \
             --hidden-import truststore --hidden-import build_info --hidden-import core --hidden-import mrz --hidden-import hardware \
-            --hidden-import locks --hidden-import payments --hidden-import siba --hidden-import hotel --hidden-import emrtd --hidden-import mailer --hidden-import countries_iso --collect-all segno --collect-submodules Crypto --exclude-module pkg_resources $OPT app.py
+            --hidden-import locks --hidden-import payments --hidden-import siba --hidden-import hotel --hidden-import emrtd --hidden-import countries_iso --collect-all segno --collect-submodules Crypto --exclude-module pkg_resources $OPT app.py
       - name: Zip and Setup
         shell: pwsh
         run: |
@@ -159,7 +159,7 @@ jobs:
           python -m PyInstaller --noconfirm --onedir --windowed --name "Hotel Desk" --icon icon.png --osx-bundle-identifier com.eigervisuals.hoteldesk \
             --add-data "templates:templates" --add-data "static:static" --collect-all certifi --collect-all openpyxl --collect-all webview \
             --copy-metadata werkzeug --copy-metadata flask --hidden-import truststore --hidden-import build_info --hidden-import core \
-            --hidden-import mrz --hidden-import hardware --hidden-import locks --hidden-import payments --hidden-import siba --hidden-import hotel --hidden-import emrtd --hidden-import mailer --hidden-import countries_iso --collect-all segno --collect-submodules Crypto $OPT app.py
+            --hidden-import mrz --hidden-import hardware --hidden-import locks --hidden-import payments --hidden-import siba --hidden-import hotel --hidden-import emrtd --hidden-import countries_iso --collect-all segno --collect-submodules Crypto $OPT app.py
           ditto -c -k --keepParent "dist/Hotel Desk.app" HotelDesk-Mac.zip
       - name: Hand the zip to the publish job
         env:
@@ -180,7 +180,7 @@ jobs:
         run: |
           VER="${{ needs.check.outputs.ver }}"
           bash tools/get_fonts.sh && python3 tools/stamp.py
-          mkdir -p pkg && cp core.py countries_iso.py mrz.py hardware.py locks.py payments.py siba.py emrtd.py mailer.py hotel.py BUILD.txt pkg/ && cp -r templates static pkg/
+          mkdir -p pkg && cp core.py countries_iso.py mrz.py hardware.py locks.py payments.py siba.py emrtd.py hotel.py BUILD.txt pkg/ && cp -r templates static pkg/
           (cd pkg && zip -qr "../HotelDesk-V${VER}-UPDATE.zip" .)
           gh release download "staging-run${{ github.run_id }}" --dir out
           mv out/HotelDesk-Windows.zip "HotelDesk-V${VER}-FULL-Windows.zip"

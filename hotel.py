@@ -21,13 +21,13 @@ from flask import (Flask, Response, abort, g, jsonify, make_response, redirect, 
                    send_file, session)
 
 import core
+import types
 import hardware
 import locks
 import mrz
 import payments
 import siba
 import emrtd
-import mailer
 
 APP_VERSION = "0.2.1"
 
@@ -175,6 +175,10 @@ def who():
 
 def log(con, action, entity="", entity_id=None, detail=""):
     core.audit(con, who(), action, entity, entity_id, detail, device=(g.device or {}).get("name", ""))
+
+
+mailer = types.SimpleNamespace(MailError=core.MailError, configured=core.mail_configured, send=core.mail_send,
+                               send_later=core.mail_send_later)
 
 
 # ------------------------------------------------------------------ pages
@@ -2975,7 +2979,7 @@ def display_answer():
 
 # ------------------------------------------------------------------ program updates (UPDATE zip, like the other programs)
 
-UPDATE_FILES = ("core.py", "countries_iso.py", "mrz.py", "hardware.py", "locks.py", "payments.py", "siba.py", "emrtd.py", "mailer.py", "hotel.py", "BUILD.txt")
+UPDATE_FILES = ("core.py", "countries_iso.py", "mrz.py", "hardware.py", "locks.py", "payments.py", "siba.py", "emrtd.py", "hotel.py", "BUILD.txt")
 
 
 def current_build():
