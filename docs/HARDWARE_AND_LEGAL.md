@@ -30,12 +30,24 @@ A combined device such as ACS AIR60U reads the MRZ and the passport chip in one 
 
 ## Door locks
 
-- Manual: the program makes a 6-digit code valid for the stay; staff set it on the lock or hand a key/card.
+Each room can use its own system; the hotel default is set in Settings > Door locks. All codes (guest, staff,
+cleaning, master) are listed on the Doors screen with battery and connection of each lock.
+
+- Manual: the program makes a code valid for the stay; staff set it on the lock or hand a key/card.
 - TTLock / TTHotel: passcodes with start/end time and phone eKeys in the TTLock app, through the TTLock cloud
-  (open.ttlock.com) and a gateway near the locks. Adapter written, not yet run on real locks.
-- Nuki: keypad codes through the Nuki Web API. Adapter written, not tested.
-- Hotel RFID card systems (Salto, ASSA ABLOY Vostio, dormakaba): card encoders need the vendor's interface; each is a
-  separate integration project.
+  (open.ttlock.com) and a gateway near the locks. Many locks sold in Portugal under other names run on TTLock.
+- Nuki: keypad codes through the Nuki Web API. Needs the Nuki Keypad and a Bridge or a Wi-Fi Nuki.
+- igloohome: algoPIN codes through the iglooaccess API (client credentials). The lock needs no Wi-Fi. igloohome makes
+  the code. Without an igloohome Bridge a code cannot be cancelled before its end time: early departure leaves it valid
+  until the booked check-out, and the program says so in a task. igloohome charges a monthly API fee per device.
+- Tuya / Smart Life: temporary passwords through the Tuya cloud (developer project linked to the hotel's Smart Life
+  account). Support depends on the lock model.
+- Seam: one paid API for Salto KS, Yale, Tedee, dormakaba Oracode, Schlage, Lockly and others.
+- Hotel RFID card systems with card encoders (Salto Space, ASSA ABLOY Vostio, dormakaba Ambiance): only through Seam
+  or the vendor's partner programme.
+
+None of the cloud providers has been run on real locks yet; each follows the brand's published API. A code that does
+not reach a lock is still shown and becomes a task to set it by hand.
 
 ## Cards
 

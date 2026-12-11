@@ -163,6 +163,14 @@ def seed(base):
                                   "guest": {"first_name": ["Marie", "João Pedro", "Wolfgang"][i],
                                             "last_name": ["Dupré", "Gonçalves Sá", "Müller-Schönberger"][i]}}, ck)
     post(base, "/api/requests", {"stay_id": s1, "catalog_id": cat["Bath towel"], "qty": 2, "note": "Extra towels for the children, please"}, ck)
+    post(base, "/api/stays", {"arrival": (date.today() + timedelta(days=20)).isoformat(), "departure": (date.today() + timedelta(days=24)).isoformat(),
+                              "room_id": rooms["301"], "source": "phone", "guest": {"first_name": "Teresa", "last_name": "Albuquerque"}}, ck)
+    post(base, "/api/stays", {"arrival": (date.today() + timedelta(days=5)).isoformat(), "departure": (date.today() + timedelta(days=8)).isoformat(),
+                              "room_id": rooms["202"], "source": "booking.com", "ext_ref": "4012345678", "commission_pct": "15",
+                              "guest": {"first_name": "Kenji", "last_name": "Watanabe"}}, ck)
+    post(base, "/api/doors/access", {"kind": "cleaning", "label": "Limpeza manhã (empresa externa)", "all_rooms": True,
+                                     "valid_to": (date.today() + timedelta(days=30)).isoformat() + "T18:00"}, ck)
+    post(base, "/api/doors/access", {"kind": "staff", "label": "Rui Manutenção", "rooms": [rooms["101"], rooms["102"]]}, ck)
     return s1
 
 
@@ -210,11 +218,19 @@ async def run(shots):
                 await pg.fill("#pin", "2468")
                 await pg.keyboard.press("Enter")
                 await pg.wait_for_selector(".side")
-                for v in ["today", "planning", "rooms", "stays", "requests", "siba", "catalog", "reports"]:
+                for v in ["today", "planning", "rooms", "stays", "requests", "siba", "doors", "catalog", "reports"]:
                     await pg.evaluate(f"ST.view = '{v}'; shell()")
                     await pg.wait_for_timeout(350)
                     await check(v)
-                for tab in ["hotel", "rooms", "users", "devices", "locks", "payments_set", "siba", "data", "hardware", "program"]:
+                for t in ["locks", "history"]:
+                    await pg.evaluate(f"ST.view = 'doors'; DOOR_TAB = '{t}'; shell()")
+                    await pg.wait_for_timeout(350)
+                    await check(f"doors-{t}")
+                await pg.evaluate("DOOR_TAB = 'codes'; api('/api/doors').then(d => codeForm(d))")
+                await pg.wait_for_timeout(400)
+                await check("code-form")
+                await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove())")
+                for tab in ["hotel", "rooms", "users", "devices", "locks", "payments_set", "reception_mail", "siba", "data", "hardware", "program"]:
                     await pg.evaluate(f"ST.view = 'settings'; SET_TAB = '{tab}'; shell()")
                     await pg.wait_for_timeout(350)
                     await check(f"settings-{tab}")
@@ -266,6 +282,10 @@ async def run(shots):
                 await check("kiosk-terms")
                 await pg.evaluate("desk(['no_guarantee', 'siba_data_missing:Anna'])")
                 await check("kiosk-desk")
+                await pg.evaluate("stay = {id: 0, room: '101'}; billStep({charges: [{description: 'Alojamento / Accommodation 12/12', total: 9500}, {description: 'Água 0,5 L (declarado pelo hóspede)', total: 250}], balance: {due: 9750, held: 30000}, pay: {qr: true, reader: true}, desk_open: false}, {card_on_file: true})")
+                await check("kiosk-bill")
+                await pg.evaluate("bye(['9,75 € será cobrado no cartão que deixou como garantia.', 'Enviámos um link de pagamento para o seu email.'])")
+                await check("kiosk-bye")
                 await pg.goto(base + "/display")
                 await pg.wait_for_timeout(500)
                 await check("display")

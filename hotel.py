@@ -27,8 +27,9 @@ import mrz
 import payments
 import siba
 import emrtd
+import mailer
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 
 app = Flask(__name__, template_folder=os.path.join(core.RES_DIR, "templates"), static_folder=None)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=40 * 1024 * 1024,
@@ -438,7 +439,7 @@ def settings_api():
         b.pop("ttlock_password", None)
         for k in ("port", "staff_lock_minutes", "kiosk_idle_seconds", "keep_doc_scans_days", "keep_siba_days",
                   "keep_guest_years", "keep_audit_years", "keep_signatures_years", "lock_code_length",
-                  "tourist_tax_max_nights", "tourist_tax_min_age", "backup_keep"):
+                  "tourist_tax_max_nights", "tourist_tax_min_age", "backup_keep", "smtp_port", "lock_low_battery"):
             if k in b:
                 try:
                     b[k] = int(b[k])
@@ -447,6 +448,16 @@ def settings_api():
         for k in ("tourist_tax_cents", "preauth_default_cents", "preauth_per_night_cents"):
             if k in b and not isinstance(b[k], int):
                 b[k] = core.cents(b[k])
+        if isinstance(b.get("ota_channels"), str):
+            b["ota_channels"] = [x.strip().lower() for x in re.split(r"[,;]", b["ota_channels"]) if x.strip()][:10]
+        if "booking_commission_pct" in b:
+            try:
+                b["booking_commission_pct"] = float(str(b["booking_commission_pct"]).replace(",", "."))
+            except ValueError:
+                raise Problem("number_needed", field="booking_commission_pct")
+        for k in ("reception_open", "reception_close"):
+            if k in b and not re.fullmatch(r"\d{2}:\d{2}", str(b[k] or "")):
+                raise Problem("number_needed", field=k)
         if "keep_doc_scans_days" in b and b["keep_doc_scans_days"] < 0:
             raise Problem("number_needed", field="keep_doc_scans_days")
         if "lock_code_length" in b and not 4 <= b["lock_code_length"] <= 10:
@@ -624,14 +635,17 @@ def _room_save():
         dup = con.execute("SELECT id FROM rooms WHERE number=? AND id != ?", (number, b.get("id") or 0)).fetchone()
         if dup:
             raise Problem("room_number_exists")
+        lp = b.get("lock_provider") or None
+        if lp and lp not in locks.PROVIDERS:
+            raise Problem("bad_kind")
         vals = (number, b.get("type_id") or None, str(b.get("floor") or "")[:8], str(b.get("lock_ref") or "")[:60],
-                str(b.get("notes") or "")[:400], 1 if b.get("out_of_order") else 0)
+                str(b.get("notes") or "")[:400], 1 if b.get("out_of_order") else 0, lp)
         if b.get("id"):
-            con.execute("UPDATE rooms SET number=?, type_id=?, floor=?, lock_ref=?, notes=?, out_of_order=? WHERE id=?",
+            con.execute("UPDATE rooms SET number=?, type_id=?, floor=?, lock_ref=?, notes=?, out_of_order=?, lock_provider=? WHERE id=?",
                         vals + (b["id"],))
             rid = b["id"]
         else:
-            rid = con.execute("INSERT INTO rooms(number, type_id, floor, lock_ref, notes, out_of_order) VALUES(?,?,?,?,?,?)",
+            rid = con.execute("INSERT INTO rooms(number, type_id, floor, lock_ref, notes, out_of_order, lock_provider) VALUES(?,?,?,?,?,?,?)",
                               vals).lastrowid
         if isinstance(b.get("items"), list):            # this room's own equipment list (overrides its type)
             con.execute("DELETE FROM room_items WHERE room_id=?", (rid,))
@@ -955,13 +969,22 @@ def _stay_save():
                             (room_id,)).fetchone()
             rate = (r[0] or 0) if r else 0
         adults, children = max(1, int(b.get("adults") or 1)), max(0, int(b.get("children") or 0))
+        ext_ref = str(b.get("ext_ref") or "").strip()[:40] or None
+        payments.refuse_card_numbers(ext_ref)
+        try:
+            commission = float(str(b.get("commission_pct")).replace(",", ".")) if b.get("commission_pct") not in (None, "") else None
+        except ValueError:
+            raise Problem("missing_fields", field="commission_pct")
+        if commission is not None and not 0 <= commission <= 50:
+            raise Problem("missing_fields", field="commission_pct")
+        ota_prepaid = 1 if b.get("ota_prepaid") else 0
         if st:
             if st["status"] == "in" and room_id != st["room_id"]:
                 raise Problem("use_room_move")
             con.execute("""UPDATE stays SET room_id=?, arrival=?, departure=?, adults=?, children=?, rate_cents=?, source=?,
-                           notes=?, updated=? WHERE id=?""",
+                           notes=?, ext_ref=?, commission_pct=?, ota_prepaid=?, updated=? WHERE id=?""",
                         (room_id, arrival, departure, adults, children, rate if rate is not None else st["rate_cents"],
-                         b.get("source") or st["source"], b.get("notes"), core.now(), st["id"]))
+                         b.get("source") or st["source"], b.get("notes"), ext_ref, commission, ota_prepaid, core.now(), st["id"]))
             sid = st["id"]
             if st["status"] == "in":
                 sync_auto_charges(con, get_stay(con, sid))
@@ -976,13 +999,16 @@ def _stay_save():
                 gid = int(b["guest_id"])
             code = new_stay_code(con)
             sid = con.execute("""INSERT INTO stays(code, room_id, status, arrival, departure, adults, children, rate_cents,
-                                 source, notes, main_guest_id, created, updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                 source, notes, main_guest_id, ext_ref, commission_pct, ota_prepaid, created, updated)
+                                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                               (code, room_id, "booked", arrival, departure, adults, children, rate or 0,
-                               b.get("source") or "direct", b.get("notes"), gid, core.now(), core.now())).lastrowid
+                               b.get("source") or "direct", b.get("notes"), gid, ext_ref, commission, ota_prepaid,
+                               core.now(), core.now())).lastrowid
             if gid:
                 con.execute("INSERT OR IGNORE INTO stay_guests(stay_id, guest_id) VALUES(?,?)", (sid, gid))
                 siba.ensure_rows(con, get_stay(con, sid))
             log(con, "stay_created", "stay", sid, code)
+        ota_sync(con, core.get_settings(con), get_stay(con, sid))
     return jsonify(ok=True, id=sid)
 
 
@@ -1348,6 +1374,17 @@ def paylink(sid):
                        VALUES(?,?,?,?,?,?,?,?,?,?)""", (sid, "payment", "link", amount, "stripe_link", r["provider_ref"], "waiting",
                                                        who(), core.now(), r["url"]))
         log(con, "paylink_created", "stay", sid, str(amount))
+    if b.get("send_email"):
+        if not main.get("email"):
+            raise Problem("guest_without_email")
+        if not mailer.configured(s):
+            raise Problem("email_not_configured")
+        hotel = s.get("hotel_name") or "Hotel"
+        mailer.send_later(s, main["email"], f"{hotel} · {st['code']}: {core.money(amount)}",
+                          f"{hotel}\n\nPagamento de {core.money(amount)} (estadia {st['code']}), por MB WAY, Multibanco ou cartão:\n"
+                          f"{r['url']}\n\nPayment of {core.money(amount)} (stay {st['code']}) by MB WAY, Multibanco or card:\n{r['url']}",
+                          stay_id=sid, what="payment_link")
+        r["emailed"] = main["email"]
     return jsonify(r)
 
 
@@ -1676,6 +1713,7 @@ def room_move(sid):
         open_checklist(con, st, "checkin")
         key = locks.issue_key(con, s, st, room)
         sync_auto_charges(con, st)
+        ota_sync(con, s, st)
         log(con, "room_move", "stay", sid, f"{old} -> {new_room}")
     return jsonify(ok=True, key=key)
 
@@ -1730,12 +1768,11 @@ def checkout(sid):
         open_warn = [w for w in warn if w not in accepted]
         if open_warn:
             raise Problem("warnings_to_accept", warn=open_warn)
-        revoked = locks.revoke_stay_keys(con, s, sid)
-        con.execute("UPDATE stays SET status='out', checked_out_at=?, updated=? WHERE id=?", (core.now(), core.now(), sid))
-        con.execute("UPDATE rooms SET hk_status='dirty' WHERE id=?", (st["room_id"],))
-        con.execute("UPDATE checklists SET closed=COALESCE(closed, ?) WHERE stay_id=? AND phase='checkin'", (core.now(), sid))
+        revoked, mail = do_checkout(con, s, st)
         log(con, "checkout", "stay", sid, f"accepted {sorted(accepted)}; balance {bal['due']}")
-    return jsonify(ok=True, keys=revoked)
+    if mail and body().get("send_receipt", True):
+        mailer.send_later(s, *mail, stay_id=sid, what="receipt")
+    return jsonify(ok=True, keys=revoked, receipt=bool(mail))
 
 
 @app.route("/api/stays/<int:sid>/early_departure", methods=["POST"])
@@ -1767,6 +1804,7 @@ def early_departure(sid):
                         (sid, core.today(), f"Noites não utilizadas / Unused nights ({reason[:60]})", lost, st["rate_cents"],
                          float(core.get_settings(con).get("room_vat", 6)), "room", "early_departure", who(), core.now()))
         siba.ensure_rows(con, st)
+        ota_sync(con, core.get_settings(con), st)
         log(con, "early_departure", "stay", sid, f"{old_dep} -> {new_dep}, {lost} nights {'charged' if b.get('charge_remaining') else 'removed'}: {reason}")
     return jsonify(ok=True, departure=new_dep, nights_removed=lost)
 
@@ -1821,6 +1859,7 @@ def stay_status(sid):
             raise Problem("bad_status")
         con.execute("UPDATE stays SET status=?, updated=? WHERE id=?", (to, core.now(), sid))
         siba.ensure_rows(con, get_stay(con, sid))
+        ota_sync(con, core.get_settings(con), get_stay(con, sid))
         log(con, "stay_" + to, "stay", sid)
     return jsonify(ok=True)
 
@@ -1929,11 +1968,28 @@ def dashboard():
                 ((date.today() - timedelta(days=30)).isoformat(),))) if payments.balance(con, x["id"])["due"] > 0],
             "key_errors": core.rows(con.execute("""SELECT k.*, s.code FROM keys k JOIN stays s ON s.id=k.stay_id
                     WHERE k.status IN ('failed') OR (k.status='active' AND k.error IS NOT NULL AND k.error != '')""")),
+            "tasks": core.rows(con.execute("""SELECT t.*, s.code, r.number AS room FROM tasks t LEFT JOIN stays s ON s.id=t.stay_id
+                    LEFT JOIN rooms r ON r.id=t.room_id WHERE t.done_at IS NULL ORDER BY t.created""")),
+            "locks": [],
         }
+        s = core.get_settings(con)
+        low = int(s.get("lock_low_battery") or 25)
+        for r in core.rows(con.execute("SELECT id, number, lock_state, lock_checked FROM rooms WHERE active=1 AND lock_state IS NOT NULL")):
+            try:
+                ls = json.loads(r["lock_state"] or "{}")
+            except ValueError:
+                continue
+            bat = ls.get("battery")
+            if ls.get("error") or ls.get("online") is False or (isinstance(bat, (int, float)) and bat <= low):
+                d["locks"].append({"room": r["number"], "battery": bat, "online": ls.get("online"), "error": ls.get("error", "")})
+        d["tasks"].sort(key=lambda x: (TASK_ORDER.get(x["kind"], 9), x["due"] or "9999", x["created"]))
+        d["reception"] = {"open": desk_open(s), "away": bool(s.get("reception_away"))}
     if g.user["role"] == "housekeeping":         # no guest names, payments or SIBA on housekeeping phones
-        d = {k: d[k] for k in ("arrivals", "departures", "inhouse", "rooms", "dirty", "requests", "after_departure_inspections")}
+        d = {k: d[k] for k in ("arrivals", "departures", "inhouse", "rooms", "dirty", "requests", "after_departure_inspections",
+                               "locks")}
         d["after_departure_inspections"] = [{"room": x["room"], "id": x["id"], "code": ""} for x in d["after_departure_inspections"]]
-        for k in ("siba_due", "preauth_expiring", "overdue_departures", "no_show_candidates", "key_errors", "departed_with_balance"):
+        for k in ("siba_due", "preauth_expiring", "overdue_departures", "no_show_candidates", "key_errors", "departed_with_balance",
+                  "tasks"):
             d[k] = []
     return jsonify(d)
 
@@ -2096,6 +2152,13 @@ def reports():
                          WHERE s.arrival BETWEEN ? AND ? AND si.status != 'expected'""", frm, to)
         siba_late = len([x for x in siba_rows if (x["sent_at"] and x["sent_at"][:10] > x["deadline"]) or
                          (not x["sent_at"] and x["deadline"] < core.today())])
+        default_pct = float(core.get_settings(con).get("booking_commission_pct") or 0)
+        ota = [c.lower() for c in (core.get_settings(con).get("ota_channels") or [])]
+        commission = 0
+        for x in q("""SELECT s.source, s.commission_pct, c.unit_cents, c.qty FROM charges c JOIN stays s ON s.id=c.stay_id
+                      WHERE c.kind='room' AND c.voided IS NULL AND c.day BETWEEN ? AND ?""", frm, to):
+            pct = x["commission_pct"] if x["commission_pct"] is not None else (default_pct if (x["source"] or "").lower() in ota else 0)
+            commission += int(round(core.line_total(x["qty"], x["unit_cents"]) * pct / 100))
         owed = []
         for x in q("SELECT s.id, s.code, s.status, s.departure FROM stays s WHERE s.status IN ('in','out') AND s.departure >= ?",
                    (date.fromisoformat(frm) - timedelta(days=60)).isoformat()):
@@ -2107,6 +2170,7 @@ def reports():
                     "occupancy": round(100 * nights_sold / available, 1), "nights_sold": nights_sold,
                     "adr": int(room_rev / nights_sold) if nights_sold else 0, "revpar": int(room_rev / available),
                     "room_revenue": room_rev, "total_revenue": total, "tourist_tax": tax_total,
+                    "commission": commission, "net_room_revenue": room_rev - commission,
                     "occupancy_days": occupancy_days, "by_kind": by_kind, "pay_by_method": pay_by_method, "cash_days": cash_days,
                     "stays": len(arrived), "cancelled": cancelled, "noshow": noshow, "avg_length": avg_len,
                     "avg_guests": avg_guests, "avg_lead_days": round(sum(lead) / len(lead), 1) if lead else 0,
@@ -2125,11 +2189,12 @@ def reports_excel():
     ws.title = "Resumo"
     for k, label in (("from", "De"), ("to", "Até"), ("occupancy", "Ocupação %"), ("nights_sold", "Noites vendidas"),
                      ("adr", "Preço médio por noite (€)"), ("revpar", "Receita por quarto disponível (€)"),
-                     ("room_revenue", "Receita alojamento (€)"), ("total_revenue", "Receita total (€)"), ("tourist_tax", "Taxa turística (€)"),
+                     ("room_revenue", "Receita alojamento (€)"), ("commission", "Comissões das plataformas (€)"),
+                     ("net_room_revenue", "Alojamento sem comissões (€)"), ("total_revenue", "Receita total (€)"), ("tourist_tax", "Taxa turística (€)"),
                      ("stays", "Estadias"), ("cancelled", "Canceladas"), ("noshow", "Não compareceram"), ("avg_length", "Duração média (noites)"),
                      ("avg_lead_days", "Antecedência média da reserva (dias)"), ("siba_late", "Boletins SIBA fora de prazo")):
         v = r[k]
-        if k in ("adr", "revpar", "room_revenue", "total_revenue", "tourist_tax"):
+        if k in ("adr", "revpar", "room_revenue", "total_revenue", "tourist_tax", "commission", "net_room_revenue"):
             v = round(v / 100, 2)
         ws.append([label, v])
     for title, rows_, cols in (("Ocupação por dia", r["occupancy_days"], ("day", "pct")),
@@ -2182,6 +2247,320 @@ def retention_loop():
         except Exception as e:
             print("backup failed:", repr(e), flush=True)
         time.sleep(6 * 3600)
+
+
+# ------------------------------------------------------------------ reception open / away
+
+def desk_open(s, at=None):
+    """Is someone at the reception? 'Away' always wins; reception hours apply only when switched on."""
+    if s.get("reception_away"):
+        return False
+    if not s.get("reception_hours_on"):
+        return True
+    t = (at or datetime.now()).strftime("%H:%M")
+    a, b = s.get("reception_open") or "00:00", s.get("reception_close") or "23:59"
+    return a <= t < b if a <= b else (t >= a or t < b)      # hours past midnight (e.g. 22:00 to 02:00)
+
+
+@app.route("/api/reception", methods=["GET", "POST"])
+@staff("reception")
+def reception_state():
+    s = core.get_settings()
+    if request.method == "POST":
+        away = bool(body().get("away"))
+        with core.db(True) as con:
+            core.save_settings(con, {"reception_away": away, "reception_away_since": core.now() if away else ""})
+            log(con, "reception_away" if away else "reception_back", "settings")
+        s = core.get_settings()
+    return jsonify(open=desk_open(s), away=bool(s.get("reception_away")), since=s.get("reception_away_since") or "",
+                   hours_on=bool(s.get("reception_hours_on")), hours=[s.get("reception_open"), s.get("reception_close")])
+
+
+# ------------------------------------------------------------------ tasks
+
+TASK_ORDER = {"lock_code": 0, "lock_revoke": 1, "capture_guarantee": 2, "collect_debt": 3, "ota_close": 4, "ota_reopen": 5}
+
+
+@app.route("/api/tasks")
+@staff("reception")
+def tasks_list():
+    with core.db() as con:
+        items = core.rows(con.execute("""SELECT t.*, s.code, r.number AS room FROM tasks t LEFT JOIN stays s ON s.id=t.stay_id
+                                         LEFT JOIN rooms r ON r.id=t.room_id WHERE t.done_at IS NULL ORDER BY t.created""", ()))
+    items.sort(key=lambda x: (TASK_ORDER.get(x["kind"], 9), x["due"] or "9999", x["created"]))
+    return jsonify(tasks=items)
+
+
+@app.route("/api/tasks/<int:tid>/done", methods=["POST"])
+@staff("reception")
+def task_done(tid):
+    """Staff did the task outside the program. For a guarantee to charge, the amount is recorded as captured."""
+    with core.db(True) as con:
+        t = core.one(con.execute("SELECT * FROM tasks WHERE id=? AND done_at IS NULL", (tid,)))
+        if not t:
+            raise Problem("not_found", 404)
+        if t["kind"] == "capture_guarantee" and t["stay_id"]:
+            data = json.loads(t["data"] or "{}")
+            pa = core.one(con.execute("SELECT * FROM payments WHERE id=? AND status='held'", (data.get("preauth_id"),)))
+            if pa:
+                amount = min(int(t["amount_cents"] or 0), pa["amount_cents"])
+                con.execute("UPDATE payments SET status='captured' WHERE id=?", (pa["id"],))
+                con.execute("""INSERT INTO payments(stay_id, kind, method, amount_cents, card_brand, card_last4, provider,
+                               provider_ref, auth_code, status, by_user, created, note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (t["stay_id"], "capture", "card", amount, pa["card_brand"], pa["card_last4"], pa["provider"],
+                             pa["provider_ref"], pa["auth_code"], "done", who(), core.now(), "kiosk check-out"))
+        con.execute("UPDATE tasks SET done_at=?, done_by=? WHERE id=?", (core.now(), who(), tid))
+        log(con, "task_done", "stay", t["stay_id"], f"{t['kind']}: {t['text'][:120]}")
+    return jsonify(ok=True)
+
+
+# ------------------------------------------------------------------ booking platforms run by hand (Booking.com...)
+# The program keeps, per stay and platform, which nights staff have closed there. Any change (new booking, new dates,
+# room change, cancellation, early departure) becomes a task: close these nights / reopen those nights.
+
+def _night_list(arrival, departure):
+    d, end, out = date.fromisoformat(arrival), date.fromisoformat(departure), []
+    while d < end:
+        out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def _ranges(nights):
+    """['2026-03-12','2026-03-13','2026-03-15'] -> [('2026-03-12','2026-03-14'), ('2026-03-15','2026-03-16')] (departure dates)."""
+    out = []
+    for n in sorted(nights):
+        d = date.fromisoformat(n)
+        if out and out[-1][1] == d:
+            out[-1][1] = d + timedelta(days=1)
+        else:
+            out.append([d, d + timedelta(days=1)])
+    return [(a.isoformat(), b.isoformat()) for a, b in out]
+
+
+def _fmt_ranges(nights_by_room, rooms):
+    parts = []
+    for rid, nights in sorted(nights_by_room.items()):
+        for a, b in _ranges(nights):
+            parts.append(f"quarto {rooms.get(rid, '?')}, {a[8:10]}/{a[5:7]} a {b[8:10]}/{b[5:7]} "
+                         f"({core.nights(a, b)} {'noite' if core.nights(a, b) == 1 else 'noites'})")
+    return "; ".join(parts)
+
+
+def ota_sync(con, s, st):
+    if not s.get("ota_close_tasks"):
+        return
+    channels = [c for c in (s.get("ota_channels") or []) if c and c.lower() != (st.get("source") or "").lower()]
+    today = core.today()
+    rooms = {r["id"]: r["number"] for r in con.execute("SELECT id, number FROM rooms")}
+    want = set()
+    if st["status"] in ("booked", "in") and st["room_id"]:
+        want = {(st["room_id"], n) for n in _night_list(st["arrival"], st["departure"]) if n >= today}
+    for ch in channels:
+        closed = set()
+        for t in core.rows(con.execute("""SELECT * FROM tasks WHERE stay_id=? AND kind IN ('ota_close','ota_reopen')
+                                          AND ref=? AND done_at IS NOT NULL AND done_by != 'obsolete' ORDER BY done_at, id""",
+                                       (st["id"], ch))):
+            pairs = {(p[0], p[1]) for p in json.loads(t["data"] or "[]")}
+            closed = closed | pairs if t["kind"] == "ota_close" else closed - pairs
+        closed = {p for p in closed if p[1] >= today}
+        con.execute("""UPDATE tasks SET done_at=?, done_by='obsolete' WHERE stay_id=? AND kind IN ('ota_close','ota_reopen')
+                       AND ref=? AND done_at IS NULL""", (core.now(), st["id"], ch))
+        for kind, pairs, verb in (("ota_close", want - closed, "Fechar"), ("ota_reopen", closed - want, "Reabrir")):
+            if not pairs:
+                continue
+            by_room = {}
+            for rid, n in pairs:
+                by_room.setdefault(rid, []).append(n)
+            text = f"{verb} no {ch}: {_fmt_ranges(by_room, rooms)}"
+            con.execute("""INSERT INTO tasks(kind, stay_id, room_id, text, ref, data, due, created)
+                           VALUES(?,?,?,?,?,?,?,?)""", (kind, st["id"], st["room_id"], text, ch,
+                                                        json.dumps(sorted([list(p) for p in pairs])), min(n for _, n in pairs),
+                                                        core.now()))
+
+
+# ------------------------------------------------------------------ receipt by email
+
+def receipt_mail(con, s, st):
+    """Text and HTML of the bill for the guest's email. Not an invoice: the certified invoice is sent apart."""
+    main = core.one(con.execute("SELECT * FROM guests WHERE id=?", (st["main_guest_id"],))) if st["main_guest_id"] else None
+    if not main or not main.get("email") or not mailer.configured(s) or not s.get("email_receipts", True):
+        return None
+    lines = core.rows(con.execute("SELECT * FROM charges WHERE stay_id=? AND voided IS NULL ORDER BY day, id", (st["id"],)))
+    pays = core.rows(con.execute("SELECT * FROM payments WHERE stay_id=? AND status='done' ORDER BY id", (st["id"],)))
+    bal = payments.balance(con, st["id"])
+    hotel = s.get("hotel_name") or "Hotel"
+    txt = [f"{hotel}", f"{st['code']} · {st['arrival']} → {st['departure']}", ""]
+    rows_h = []
+    for c in lines:
+        tot = core.line_total(c["qty"], c["unit_cents"])
+        q = f"{c['qty']:g} x " if c["qty"] != 1 else ""
+        txt.append(f"{q}{c['description']}: {core.money(tot)}")
+        rows_h.append(f"<tr><td>{esc_html(q + c['description'])}</td><td style='text-align:right'>{core.money(tot)}</td></tr>")
+    txt += ["", f"Total: {core.money(bal['charges'])}", f"Pago / Paid: {core.money(bal['paid'])}",
+            f"Em dívida / Due: {core.money(bal['due'])}", "",
+            "Este documento não serve de fatura. A fatura é emitida à parte.",
+            "This is not an invoice. The invoice is issued separately.", "", hotel,
+            " · ".join(x for x in (s.get("hotel_address"), s.get("hotel_phone"), s.get("hotel_email")) if x)]
+    html = f"""<div style="font-family:Arial,sans-serif;max-width:560px"><h2 style="margin:0">{esc_html(hotel)}</h2>
+      <p style="color:#555">{st['code']} · {st['arrival']} → {st['departure']}</p>
+      <table style="width:100%;border-collapse:collapse">{''.join(rows_h)}
+      <tr><td style="border-top:1px solid #999"><b>Total</b></td><td style="text-align:right;border-top:1px solid #999"><b>{core.money(bal['charges'])}</b></td></tr>
+      <tr><td>Pago / Paid</td><td style="text-align:right">{core.money(bal['paid'])}</td></tr>
+      <tr><td>Em dívida / Due</td><td style="text-align:right">{core.money(bal['due'])}</td></tr></table>
+      <p style="color:#777;font-size:12px">Este documento não serve de fatura. A fatura é emitida à parte.<br>
+      This is not an invoice. The invoice is issued separately.</p></div>"""
+    return main["email"], f"{hotel} · {st['code']}", "\n".join(txt), html
+
+
+def esc_html(t):
+    return (str(t or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def do_checkout(con, s, st):
+    """What every check-out does, at the desk or at the kiosk. Returns the key results and the mail to send
+    (sent by the caller after the database is saved)."""
+    revoked = locks.revoke_stay_keys(con, s, st["id"])
+    con.execute("UPDATE stays SET status='out', checked_out_at=?, updated=? WHERE id=?", (core.now(), core.now(), st["id"]))
+    con.execute("UPDATE rooms SET hk_status='dirty' WHERE id=?", (st["room_id"],))
+    con.execute("UPDATE checklists SET closed=COALESCE(closed, ?) WHERE stay_id=? AND phase='checkin'", (core.now(), st["id"]))
+    st = get_stay(con, st["id"])
+    ota_sync(con, s, st)
+    return revoked, receipt_mail(con, s, st)
+
+
+@app.route("/api/email/test", methods=["POST"])
+@staff("admin")
+def email_test():
+    s = core.get_settings()
+    to = str(body().get("to") or s.get("hotel_email") or "")
+    try:
+        mailer.send(s, to, f"{s.get('hotel_name') or 'Hotel Desk'}: teste / test",
+                    "Email de teste do Hotel Desk. Se recebeu esta mensagem, o envio está a funcionar.\n\n"
+                    "Hotel Desk test email. If you received it, sending works.")
+    except mailer.MailError as e:
+        raise Problem(str(e).split(":")[0], other=str(e))
+    return jsonify(ok=True)
+
+
+# ------------------------------------------------------------------ door codes (all doors, all codes)
+
+def _can_see_code(k):
+    return k["kind"] != "master" or g.user["role"] == "admin"
+
+
+@app.route("/api/doors")
+@staff("reception")
+def doors():
+    s = core.get_settings()
+    with core.db() as con:
+        rooms = core.rows(con.execute("""SELECT r.*, t.name AS type_name FROM rooms r LEFT JOIN room_types t ON t.id=r.type_id
+                                         WHERE r.active=1 ORDER BY r.number"""))
+        keys = core.rows(con.execute("""SELECT k.*, s.code AS stay_code, r.number AS room FROM keys k
+                                        LEFT JOIN stays s ON s.id=k.stay_id LEFT JOIN rooms r ON r.id=k.room_id
+                                        WHERE k.status IN ('active','failed') ORDER BY r.number, k.kind, k.id"""))
+        history = core.rows(con.execute("""SELECT k.*, s.code AS stay_code, r.number AS room FROM keys k
+                                           LEFT JOIN stays s ON s.id=k.stay_id LEFT JOIN rooms r ON r.id=k.room_id
+                                           ORDER BY k.id DESC LIMIT 300"""))
+        users = core.rows(con.execute("SELECT id, name, role FROM users WHERE active=1 ORDER BY name"))
+    low = int(s.get("lock_low_battery") or 25)
+    for r in rooms:
+        r["provider"] = locks.room_provider_name(s, r)
+        try:
+            r["state"] = json.loads(r["lock_state"] or "{}")
+        except ValueError:
+            r["state"] = {}
+        bat = r["state"].get("battery")
+        r["low_battery"] = isinstance(bat, (int, float)) and bat <= low
+        r["codes"] = len([k for k in keys if k["room_id"] == r["id"]])
+    for lst in (keys, history):
+        for k in lst:
+            if not _can_see_code(k):
+                k["code"] = "••••••"
+    return jsonify(rooms=rooms, keys=keys, history=history, users=users, providers=locks.PROVIDER_NAMES,
+                   default_provider=s.get("lock_provider") or "manual")
+
+
+@app.route("/api/doors/access", methods=["POST"])
+@staff("reception")
+def doors_access():
+    """New staff, cleaning or master code. Master codes (all doors, no end) only by an administrator."""
+    b = body()
+    kind = b.get("kind")
+    if kind == "master" and g.user["role"] != "admin":
+        return err("not_allowed", 403)
+    label = str(b.get("label") or "").strip()
+    if len(label) < 2:
+        raise Problem("missing_fields", field="label")
+    s = core.get_settings()
+    with core.db(True) as con:
+        room_ids = b.get("rooms") or []
+        if b.get("all_rooms") or kind == "master":
+            room_ids = [r[0] for r in con.execute("SELECT id FROM rooms WHERE active=1")]
+        vf = (b.get("valid_from") or core.now())[:16]
+        vf = vf + ":00" if len(vf) == 16 else vf
+        vt = (b.get("valid_to") or "")[:16]
+        vt = (vt + ":00") if len(vt) == 16 else None
+        if kind == "master":
+            vt = None
+        if vt and vt <= vf:
+            raise Problem("dates_wrong")
+        try:
+            made = locks.issue_access(con, s, kind, label, room_ids, vf, vt, by=who(), user_id=b.get("user_id"),
+                                      code=b.get("code") or None)
+        except locks.LockError as e:
+            raise Problem(str(e))
+        log(con, "door_code_" + kind, "keys", made[0]["id"], f"{label}: {len(made)} doors")
+    return jsonify(ok=True, keys=made, code=made[0]["code"] if made else "")
+
+
+@app.route("/api/doors/revoke", methods=["POST"])
+@staff("reception")
+def doors_revoke():
+    b = body()
+    s = core.get_settings()
+    with core.db(True) as con:
+        if b.get("grp"):
+            ks = core.rows(con.execute("SELECT * FROM keys WHERE grp=? AND status IN ('active','failed')", (b["grp"],)))
+        else:
+            ks = core.rows(con.execute("SELECT * FROM keys WHERE id=? AND status IN ('active','failed')", (b.get("key_id"),)))
+        if not ks:
+            raise Problem("not_found", 404)
+        if any(k["kind"] == "master" for k in ks) and g.user["role"] != "admin":
+            return err("not_allowed", 403)
+        if any(k["kind"] == "guest" for k in ks) and b.get("grp"):
+            raise Problem("bad_action")
+        out = [locks.revoke_key(con, s, k, who()) for k in ks]
+        log(con, "door_code_revoked", "keys", ks[0]["id"], f"{ks[0]['label'] or ''}: {len(ks)}")
+    return jsonify(ok=True, results=out)
+
+
+@app.route("/api/doors/check", methods=["POST"])
+@staff("reception")
+def doors_check():
+    s = core.get_settings()
+    out = {}
+    with core.db(True) as con:
+        locks.expire_old(con)
+        for r in core.rows(con.execute("SELECT * FROM rooms WHERE active=1")):
+            st = locks.check_room(con, s, r)
+            if st is not None:
+                out[r["number"]] = st
+    return jsonify(ok=True, rooms=out)
+
+
+def lock_loop():
+    """Every 30 minutes: expired codes are marked, and each lock's battery and connection are read."""
+    while True:
+        time.sleep(30 * 60)
+        try:
+            s = core.get_settings()
+            with core.db(True) as con:
+                locks.expire_old(con)
+                for r in core.rows(con.execute("SELECT * FROM rooms WHERE active=1")):
+                    locks.check_room(con, s, r)
+        except Exception as e:
+            print("lock check failed:", repr(e), flush=True)
 
 
 # ------------------------------------------------------------------ kiosk (guest self-service)
@@ -2340,8 +2719,16 @@ def kiosk_checkin(sid):
 @app.route("/api/kiosk/<int:sid>/checkout", methods=["GET", "POST"])
 @kiosk_only
 def kiosk_checkout(sid):
-    """Self check-out: the guest declares the minibar, sees the bill and leaves. The room is still inspected by staff;
-    what they find later is charged on the card on file (the guest agreed to it at check-in)."""
+    """Self check-out. The guest declares the minibar and sees the bill. Anything owed can be paid here (QR code for
+    MB WAY / Multibanco / card on the phone, or the card reader next to the kiosk). If it is not paid:
+    - someone at the reception: the guest is sent there;
+    - nobody at the reception (outside reception hours, or 'away'): the guest may leave. What the card guarantee
+      covers is charged to it (automatically with Stripe, or a task for staff on the bank terminal); the rest goes by
+      payment link to the guest's email and stays on the list of amounts owed. The kiosk never promises a charge
+      it cannot make."""
+    s = core.get_settings()
+    b = body() if request.method == "POST" else {}
+    action = b.get("action") or ("finish" if request.method == "POST" else "")
     with core.db(request.method == "POST") as con:
         st = get_stay(con, sid)
         if st["status"] != "in":
@@ -2353,34 +2740,169 @@ def kiosk_checkout(sid):
                 minibar = core.rows(con.execute("""SELECT cl.catalog_id, c.name_pt, c.name_en, c.name_fr, c.name_es, c.price_cents,
                         COALESCE(cl.counted, cl.expected) AS qty FROM checklist_lines cl JOIN catalog c ON c.id=cl.catalog_id
                         WHERE cl.checklist_id=? AND cl.category='minibar'""", (base["id"],)))
-            charges = [{"description": c["description"], "total": core.line_total(c["qty"], c["unit_cents"])}
-                       for c in core.rows(con.execute("SELECT * FROM charges WHERE stay_id=? AND voided IS NULL ORDER BY day, id", (sid,)))]
-            return jsonify(minibar=minibar, charges=charges, balance=payments.balance(con, sid),
-                           card_on_file=bool(st["card_on_file_consent"]))
-        consumed = body().get("minibar") or {}
-        for cat_id, n in consumed.items():
-            n = int(n or 0)
-            if n <= 0:
-                continue
-            item = core.one(con.execute("SELECT * FROM catalog WHERE id=? AND category='minibar'", (int(cat_id),)))
-            if not item or n > 50:
-                continue
-            con.execute("""INSERT INTO charges(stay_id, day, catalog_id, description, qty, unit_cents, vat_rate, kind, source,
-                           by_user, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                        (sid, core.today(), item["id"], f"{item['name_pt']} (declarado pelo hóspede)", n, item["price_cents"],
-                         item["vat_rate"], "minibar", "guest", who(), core.now()))
+            return jsonify(minibar=minibar, charges=_kiosk_lines(con, sid), balance=payments.balance(con, sid),
+                           card_on_file=bool(st["card_on_file_consent"]), pay=_kiosk_pay_options(s), desk_open=desk_open(s))
+        if action in ("declare", "finish") and "minibar" in b:
+            # a second declaration replaces the first (the guest went back and changed it)
+            con.execute("UPDATE charges SET voided=?, void_reason='kiosk: declaração substituída' WHERE stay_id=? AND source='guest' "
+                        "AND kind='minibar' AND voided IS NULL", (core.now(), sid))
+            for cat_id, n in (b.get("minibar") or {}).items():
+                n = int(n or 0)
+                if n <= 0:
+                    continue
+                item = core.one(con.execute("SELECT * FROM catalog WHERE id=? AND category='minibar'", (int(cat_id),)))
+                if not item or n > 50:
+                    continue
+                con.execute("""INSERT INTO charges(stay_id, day, catalog_id, description, qty, unit_cents, vat_rate, kind, source,
+                               by_user, created) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                            (sid, core.today(), item["id"], f"{item['name_pt']} (declarado pelo hóspede)", n, item["price_cents"],
+                             item["vat_rate"], "minibar", "guest", who(), core.now()))
         bal = payments.balance(con, sid)
-        has_guarantee = con.execute("SELECT 1 FROM payments WHERE stay_id=? AND kind='preauth' AND status='held'", (sid,)).fetchone()
-        if bal["due"] > 0 and not (has_guarantee and st["card_on_file_consent"]):
-            log(con, "kiosk_checkout_stopped", "stay", sid, f"due {bal['due']}")
-            return jsonify(ok=False, go_to_desk=True, reasons=["balance_due"], balance=bal)
-        s = core.get_settings(con)
-        locks.revoke_stay_keys(con, s, sid)
-        con.execute("UPDATE stays SET status='out', checked_out_at=?, updated=? WHERE id=?", (core.now(), core.now(), sid))
-        con.execute("UPDATE rooms SET hk_status='dirty' WHERE id=?", (st["room_id"],))
-        con.execute("UPDATE checklists SET closed=COALESCE(closed, ?) WHERE stay_id=? AND phase='checkin'", (core.now(), sid))
-        log(con, "kiosk_checkout", "stay", sid, f"due {bal['due']} on card")
-        return jsonify(ok=True, balance=bal)
+        if action == "declare":
+            return jsonify(ok=True, charges=_kiosk_lines(con, sid), balance=bal, pay=_kiosk_pay_options(s), desk_open=desk_open(s))
+        if action == "pay_qr":
+            if not _kiosk_pay_options(s)["qr"] or bal["due"] <= 0:
+                raise Problem("bad_action")
+            main = core.one(con.execute("SELECT * FROM guests WHERE id=?", (st["main_guest_id"],))) or {}
+            r = payments.StripeLink(s).create(bal["due"], st["code"], f"{s.get('hotel_name') or 'Hotel'} · {st['code']}",
+                                              main.get("email") or "")
+            pid = con.execute("""INSERT INTO payments(stay_id, kind, method, amount_cents, provider, provider_ref, status, by_user,
+                                 created, note) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                              (sid, "payment", "link", bal["due"], "stripe_link", r["provider_ref"], "waiting", who(), core.now(),
+                               r["url"])).lastrowid
+            log(con, "kiosk_paylink", "stay", sid, str(bal["due"]))
+            return jsonify(ok=True, url=r["url"], payment_id=pid, amount=bal["due"])
+        if action == "pay_reader":
+            p = payments.kiosk_reader(s)
+            if not p or bal["due"] <= 0:
+                raise Problem("bad_action")
+            r = p.sale(bal["due"], st["code"])
+            pid = con.execute("""INSERT INTO payments(stay_id, kind, method, amount_cents, provider, provider_ref, status, by_user,
+                                 created) VALUES(?,?,?,?,?,?,?,?,?)""",
+                              (sid, "payment", "card", bal["due"], "stripe", r["provider_ref"], "waiting", who(), core.now())).lastrowid
+            log(con, "kiosk_reader", "stay", sid, str(bal["due"]))
+            return jsonify(ok=True, payment_id=pid, amount=bal["due"])
+        if action == "pay_check":
+            row = core.one(con.execute("SELECT * FROM payments WHERE id=? AND stay_id=? AND status='waiting'", (b.get("payment_id"), sid)))
+            if not row:
+                return jsonify(paid=False, balance=bal)
+            paid = False
+            if row["provider"] == "stripe_link":
+                r = payments.StripeLink(s).status(row["provider_ref"])
+                paid = r["paid"]
+                amount = r.get("amount") or row["amount_cents"]
+                card = {}
+            else:
+                r = payments.Stripe(s, reader=s.get("stripe_kiosk_reader") or s.get("stripe_reader")).status(row["provider_ref"])
+                paid = r["status"] == "succeeded"
+                amount = r.get("amount") or row["amount_cents"]
+                card = {"brand": r.get("brand", ""), "last4": r.get("last4", "")}
+            if paid:
+                con.execute("UPDATE payments SET status='done', amount_cents=?, card_brand=COALESCE(NULLIF(?, ''), card_brand), "
+                            "card_last4=COALESCE(NULLIF(?, ''), card_last4) WHERE id=?",
+                            (amount, card.get("brand", ""), card.get("last4", ""), row["id"]))
+                log(con, "kiosk_paid", "stay", sid, f"{row['provider']} {amount}")
+            return jsonify(paid=paid, balance=payments.balance(con, sid))
+        if action == "pay_cancel":
+            row = core.one(con.execute("SELECT * FROM payments WHERE id=? AND stay_id=? AND status='waiting'", (b.get("payment_id"), sid)))
+            if row:
+                con.execute("UPDATE payments SET status='cancelled' WHERE id=?", (row["id"],))
+                if row["provider"] == "stripe":
+                    p = payments.kiosk_reader(s)
+                    if p:
+                        p.cancel_reader()
+            return jsonify(ok=True)
+        if action != "finish":
+            raise Problem("bad_action")
+        # ---- finish
+        owed, cover, link_sent = bal["due"], 0, False
+        if owed > 0:
+            if desk_open(s):
+                log(con, "kiosk_checkout_stopped", "stay", sid, f"due {owed}, desk open")
+                return jsonify(ok=False, go_to_desk=True, reasons=["balance_due"], balance=bal)
+            cover, rest = _kiosk_fallback(con, s, st, owed)
+            if rest > 0:
+                link_sent = _kiosk_debt(con, s, st, rest, cover)
+        revoked, mail = do_checkout(con, s, st)
+        log(con, "kiosk_checkout", "stay", sid, f"due {owed}; guarantee {cover}; link {link_sent}")
+        res = {"ok": True, "balance": bal, "owed": owed, "guarantee": cover, "link_sent": link_sent, "receipt": bool(mail)}
+    if mail:
+        mailer.send_later(s, *mail, stay_id=sid, what="receipt")
+    return jsonify(res)
+
+
+def _kiosk_lines(con, sid):
+    return [{"description": c["description"], "total": core.line_total(c["qty"], c["unit_cents"])}
+            for c in core.rows(con.execute("SELECT * FROM charges WHERE stay_id=? AND voided IS NULL ORDER BY day, id", (sid,)))]
+
+
+def _kiosk_pay_options(s):
+    return {"qr": bool(s.get("kiosk_pay_qr") and s.get("stripe_secret")), "reader": bool(payments.kiosk_reader(s))}
+
+
+def _kiosk_fallback(con, s, st, owed):
+    """Charges the card guarantee for what it covers. Stripe guarantees are captured now; bank-terminal guarantees
+    become a task for staff, due before the hold expires. Returns (covered, still owed)."""
+    if not st["card_on_file_consent"]:
+        return 0, owed
+    cover = 0
+    for pa in core.rows(con.execute("""SELECT * FROM payments WHERE stay_id=? AND kind='preauth' AND status='held'
+                                       ORDER BY amount_cents DESC""", (st["id"],))):
+        part = min(owed - cover, pa["amount_cents"])
+        if part <= 0:
+            break
+        done = False
+        if pa["provider"] == "stripe" and s.get("stripe_secret"):
+            try:
+                payments.Stripe(s).capture(pa["provider_ref"], part)
+                con.execute("UPDATE payments SET status='captured' WHERE id=?", (pa["id"],))
+                con.execute("""INSERT INTO payments(stay_id, kind, method, amount_cents, card_brand, card_last4, provider,
+                               provider_ref, status, by_user, created, note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            (st["id"], "capture", "card", part, pa["card_brand"], pa["card_last4"], "stripe", pa["provider_ref"],
+                             "done", who(), core.now(), "kiosk check-out"))
+                done = True
+            except payments.PaymentError as e:
+                core.audit(con, who(), "kiosk_capture_failed", "stay", st["id"], str(e))
+        if not done:
+            room = core.one(con.execute("SELECT number FROM rooms WHERE id=?", (st["room_id"],))) or {}
+            core.add_task(con, "capture_guarantee",
+                          f"Cobrar {core.money(part)} da garantia (cartão {pa['card_brand'] or ''} ****{pa['card_last4'] or ''}, "
+                          f"autorização {pa['auth_code'] or '—'}) no terminal do banco. Quarto {room.get('number', '')}, "
+                          f"check-out no quiosque. Fazer antes de {(pa['expires'] or '')[:10]}.",
+                          stay_id=st["id"], room_id=st["room_id"], amount_cents=part, ref=f"pa{pa['id']}", due=pa["expires"],
+                          data={"preauth_id": pa["id"]})
+        cover += part
+    return cover, owed - cover
+
+
+def _kiosk_debt(con, s, st, rest, cover):
+    """What the guarantee does not cover: a payment link by email when possible, and always a task for staff."""
+    main = core.one(con.execute("SELECT * FROM guests WHERE id=?", (st["main_guest_id"],))) or {}
+    email = main.get("email") or ""
+    sent = False
+    if email and s.get("stripe_secret") and mailer.configured(s):
+        try:
+            r = payments.StripeLink(s).create(rest, st["code"], f"{s.get('hotel_name') or 'Hotel'} · {st['code']}", email)
+            con.execute("""INSERT INTO payments(stay_id, kind, method, amount_cents, provider, provider_ref, status, by_user,
+                           created, note) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (st["id"], "payment", "link", rest, "stripe_link", r["provider_ref"], "waiting", who(), core.now(), r["url"]))
+            hotel = s.get("hotel_name") or "Hotel"
+            mailer.send_later(s, email, f"{hotel} · {st['code']}: {core.money(rest)}",
+                              f"{hotel}\n\nFicou por pagar {core.money(rest)} da sua estadia {st['code']}. Pode pagar aqui "
+                              f"(MB WAY, Multibanco ou cartão):\n{r['url']}\n\n"
+                              f"{core.money(rest)} of your stay {st['code']} is still unpaid. You can pay here "
+                              f"(MB WAY, Multibanco or card):\n{r['url']}\n\nObrigado / Thank you.",
+                              stay_id=st["id"], what="payment_link")
+            sent = True
+        except payments.PaymentError as e:
+            core.audit(con, who(), "kiosk_paylink_failed", "stay", st["id"], str(e))
+    room = core.one(con.execute("SELECT number FROM rooms WHERE id=?", (st["room_id"],))) or {}
+    how = (f"link de pagamento enviado para {email}" if sent else
+           f"sem link enviado: contactar {email or main.get('phone') or 'o hóspede'}")
+    core.add_task(con, "collect_debt", f"Saiu no quiosque a dever {core.money(rest)} (quarto {room.get('number', '')}"
+                  f"{', garantia cobriu ' + core.money(cover) if cover else ', sem garantia'}): {how}.",
+                  stay_id=st["id"], room_id=st["room_id"], amount_cents=rest, ref="debt")
+    return sent
 
 
 # ------------------------------------------------------------------ guest display (second screen at the desk)
@@ -2453,7 +2975,7 @@ def display_answer():
 
 # ------------------------------------------------------------------ program updates (UPDATE zip, like the other programs)
 
-UPDATE_FILES = ("core.py", "countries_iso.py", "mrz.py", "hardware.py", "locks.py", "payments.py", "siba.py", "emrtd.py", "hotel.py", "BUILD.txt")
+UPDATE_FILES = ("core.py", "countries_iso.py", "mrz.py", "hardware.py", "locks.py", "payments.py", "siba.py", "emrtd.py", "mailer.py", "hotel.py", "BUILD.txt")
 
 
 def current_build():
@@ -2708,6 +3230,7 @@ def main():
         print("server failed:", e, flush=True)
         raise
     threading.Thread(target=retention_loop, daemon=True).start()
+    threading.Thread(target=lock_loop, daemon=True).start()
     url = f"http://127.0.0.1:{prt}/"
     for _ in range(50):
         try:

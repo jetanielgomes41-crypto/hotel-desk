@@ -199,3 +199,19 @@ tr.faintrow td { color: var(--glacier); }
 .pairbox { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
 .pairbox > div { flex: 1 1 260px; min-width: 0; }
 .pairbox img { width: 180px; height: 180px; background: #fff; border-radius: 10px; padding: 6px; }
+
+.kqr { display: block; width: min(52vmin, 420px); height: min(52vmin, 420px); margin: 16px auto; background: #fff; border-radius: 14px; padding: 10px; }
+.taskrow { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line, #262626); }
+.taskrow:last-child { border-bottom: 0; }
+.taskrow .w { flex: 1 1 auto; min-width: 0; white-space: normal; }
+.taskrow .pill, .taskrow button { flex: 0 0 auto; }
+.warnbox { border-color: #FF0000; color: #fff; }
+button.danger { background: #FF0000; border-color: #FF0000; color: #fff; }
+details.card { margin-top: 10px; }
+details.card > summary { cursor: pointer; padding: 2px 0; }
+/* kiosk payment choices: one per line, text may take two lines */
+.kbig.kpay { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+body.kiosk .kbig.kpay button { min-height: 110px; font-size: 1.6rem; white-space: normal; overflow-wrap: break-word; min-width: 0; }
+.kline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 3px 0; }
+.kline > span:first-child { white-space: normal; overflow-wrap: break-word; }
+.kline > span:last-child { white-space: nowrap; text-align: right; }

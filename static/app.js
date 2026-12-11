@@ -114,7 +114,7 @@ function armLock() {
 // ------------------------------------------------------------------ shell
 const VIEWS = [
   ["today", "today", "reception"], ["planning", "planning", "reception"], ["rooms", "rooms", "housekeeping"], ["stays", "stays", "reception"],
-  ["requests", "requests", "housekeeping"], ["siba", "siba", "reception"], ["catalog", "catalog", "reception"],
+  ["requests", "requests", "housekeeping"], ["siba", "siba", "reception"], ["doors", "doors", "reception"], ["catalog", "catalog", "reception"],
   ["reports", "reports", "admin"], ["settings", "settings", "admin"]];
 
 async function boot() {
@@ -145,7 +145,7 @@ function shell() {
   // on a phone, a screen opened from "More" lights up the More button
   if (VIEWS.filter(v => can(v[2])).findIndex(v => v[0] === ST.view) >= 4 && $("morebtn")) $("morebtn").classList.add("on");
   $("lo").onclick = async e => { e.preventDefault(); await api("/api/logout", { body: {} }); ST.user = null; showLogin(); };
-  ({ today: viewToday, planning: viewPlanning, rooms: viewRooms, stays: viewStays, requests: viewRequests, siba: viewSiba, catalog: viewCatalog,
+  ({ today: viewToday, planning: viewPlanning, rooms: viewRooms, stays: viewStays, requests: viewRequests, siba: viewSiba, doors: viewDoors, catalog: viewCatalog,
      reports: viewReports, settings: viewSettings }[ST.view] || viewToday)();
 }
 
@@ -184,17 +184,29 @@ async function viewToday() {
   d.overdue_departures.forEach(x => alerts.push(`<span class="pill red">${T("departure")}</span> <a href="#" data-s="${x.id}">${esc(x.code)}</a> · ${fmtDate(x.departure)}`));
   d.no_show_candidates.forEach(x => alerts.push(`<span class="pill warn">${T("no_show")}?</span> <a href="#" data-s="${x.id}">${esc(x.code)}</a> · ${fmtDate(x.arrival)}`));
   d.after_departure_inspections.forEach(x => alerts.push(`<span class="pill">${T("inspection")}</span> ${T("room")} ${esc(x.room)} · <a href="#" data-s="${x.id}">${esc(x.code)}</a>`));
-  d.key_errors.forEach(x => alerts.push(`<span class="pill red">${T("keys")}</span> <a href="#" data-s="${x.stay_id}">${esc(x.code)}</a> · ${esc(x.error || "")}`));
+  (d.locks || []).forEach(x => alerts.push(`<span class="pill ${x.error || x.online === false ? "red" : "warn"}">${T("lock")}</span> ${T("room")} ${esc(x.room)} · ${x.error ? esc(TE(x.error.split(":")[0])) : x.online === false ? T("lock_offline") : T("low_battery") + " " + x.battery + "%"}`));
   (d.departed_with_balance || []).forEach(x => alerts.push(`<span class="pill red">${T("balance")}</span> <a href="#" data-s="${x.id}">${esc(x.code)}</a>`));
-  m.innerHTML = `<div class="row between"><h1>${T("today")}</h1>${can("reception") ? `<button class="primary" id="nb">${T("new_booking")}</button>` : ""}</div>
+  const rc = d.reception || {};
+  m.innerHTML = `<div class="row between"><h1>${T("today")}</h1><div class="row">${can("reception") ? `<button id="away" class="${rc.away ? "danger" : "ghost"}">${rc.away ? T("reception_back") : T("reception_away")}</button>
+      <button class="primary" id="nb">${T("new_booking")}</button>` : ""}</div></div>
+    ${rc.away ? `<div class="card warnbox" style="margin-top:10px">${T("away_on")}</div>` : !rc.open && can("reception") ? `<div class="card" style="margin-top:10px">${T("desk_closed_now")}</div>` : ""}
     <div class="grid g4" style="margin:14px 0">
       ${[["arrivals", d.arrivals], ["departures", d.departures], ["inhouse", `${d.inhouse}/${d.rooms}`], ["dirty", d.dirty]].map(([k, v]) => `<div class="card"><div class="muted">${T(k)}</div><div class="stat">${v}</div></div>`).join("")}
     </div>
+    ${(d.tasks || []).length ? `<div class="card" style="margin-bottom:12px"><h3 style="margin-top:0">${T("tasks")}</h3>${d.tasks.map(t => `<div class="taskrow">
+      <span class="pill ${["lock_code", "lock_revoke", "collect_debt"].includes(t.kind) ? "red" : t.kind === "capture_guarantee" ? "warn" : ""}">${T("task_" + t.kind)}</span>
+      <span class="w">${esc(t.text)}${t.code ? ` · <a href="#" data-s="${t.stay_id}">${esc(t.code)}</a>` : ""}</span>
+      <button class="small" data-td="${t.id}" data-tk="${t.kind}" data-ta="${t.amount_cents || 0}">${T("task_done")}</button></div>`).join("")}</div>` : ""}
     ${alerts.length ? `<div class="card"><h3 style="margin-top:0">${T("warnings")}</h3>${alerts.map(a => `<div style="padding:4px 0">${a}</div>`).join("")}</div>` : ""}
     ${can("reception") ? `<div class="grid g2" style="margin-top:12px"><div class="card"><h3 style="margin-top:0">${T("arrivals")}</h3><div id="arr"></div></div>
       <div class="card"><h3 style="margin-top:0">${T("departures")}</h3><div id="dep"></div></div></div>` : ""}`;
   m.querySelectorAll("[data-s]").forEach(a => a.onclick = e => { e.preventDefault(); openStay(Number(a.dataset.s)); });
   if ($("nb")) $("nb").onclick = () => bookingForm();
+  if ($("away")) $("away").onclick = async () => { try { await api("/api/reception", { body: { away: !rc.away } }); viewToday(); } catch (e) { fail(e); } };
+  m.querySelectorAll("[data-td]").forEach(b => b.onclick = async () => {
+    const q = b.dataset.tk === "capture_guarantee" ? T("task_capture_q").replace("{a}", eur(Number(b.dataset.ta))) : T("task_done_q");
+    if (!confirm(q)) return;
+    try { await api(`/api/tasks/${b.dataset.td}/done`, { body: {} }); viewToday(); } catch (e) { fail(e); } });
   if (can("reception")) {
     const [a, dp] = await Promise.all([api("/api/stays?view=arrivals"), api("/api/stays?view=departures")]);
     if (!$("arr") || !$("dep")) return;                 // another screen was opened meanwhile
@@ -206,6 +218,7 @@ async function viewToday() {
 function setBadges(d) {
   const b = (id, n) => { const el = $("badge_" + id); if (el) { el.textContent = n; el.classList.toggle("hide", !n); el.classList.add("red"); } };
   b("requests", d.requests); b("siba", d.siba_due.length);
+  b("today", (d.tasks || []).length); b("doors", (d.locks || []).length + (d.tasks || []).filter(t => t.kind.startsWith("lock")).length);
 }
 function stayTable(list) {
   if (!list.length) return `<div class="empty">—</div>`;
@@ -280,12 +293,21 @@ function bookingForm(st, pre) {
       <div><label>${T("rate")}</label><input id="b_rate" placeholder="auto" value="${st ? (st.rate_cents / 100).toFixed(2).replace(".", ",") : ""}"></div>
       <div><label>${T("adults")}</label><input type="number" id="b_ad" min="1" value="${st ? st.adults : 2}"></div>
       <div><label>${T("children")}</label><input type="number" id="b_ch" min="0" value="${st ? st.children : 0}"></div>
-      <div><label>Origem / Source</label><select id="b_src">${["direct", "phone", "email", "booking.com", "airbnb", "expedia", "walk-in", "other"].map(o => `<option ${st && st.source === o ? "selected" : ""}>${o}</option>`).join("")}</select></div>
+      <div><label>${T("source")}</label><select id="b_src">${["direct", "phone", "email", "website", "booking.com", "airbnb", "expedia", "walk-in", "other"].map(o => `<option value="${o}" ${st && st.source === o ? "selected" : ""}>${esc(T("src_" + o))}</option>`).join("")}</select></div>
+    </div>
+    <div class="grid g3" id="b_ota">
+      <div><label>${T("ext_ref")}</label><input id="b_ref" value="${esc(st ? st.ext_ref || "" : "")}"></div>
+      <div><label>${T("commission")} %</label><input id="b_com" inputmode="decimal" placeholder="${esc(String(ST.s.booking_commission_pct ?? ""))}" value="${st && st.commission_pct != null ? st.commission_pct : ""}"></div>
+      <div><label>&nbsp;</label><label class="inline"><input type="checkbox" id="b_pre" ${st && st.ota_prepaid ? "checked" : ""}> ${T("ota_prepaid")}</label></div>
     </div><label>${T("notes")}</label><textarea id="b_no" rows="2">${esc(st ? st.notes || "" : "")}</textarea>
     <div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="b_go">${T("save")}</button></div>`);
+  const otaSync = () => $("b_ota").classList.toggle("hide", !["booking.com", "airbnb", "expedia"].includes($("b_src").value));
+  $("b_src").onchange = otaSync; otaSync();
   $("b_go").onclick = async () => {
+    const isOta = ["booking.com", "airbnb", "expedia"].includes($("b_src").value);
     const body = { id: st && st.id, arrival: $("b_a").value, departure: $("b_d").value, room_id: $("b_r").value || null, rate: $("b_rate").value,
-      adults: $("b_ad").value, children: $("b_ch").value, source: $("b_src").value, notes: $("b_no").value };
+      adults: $("b_ad").value, children: $("b_ch").value, source: $("b_src").value, notes: $("b_no").value,
+      ext_ref: isOta ? $("b_ref").value : "", commission_pct: isOta ? $("b_com").value : "", ota_prepaid: isOta && $("b_pre").checked };
     if (!st) body.guest = { first_name: $("b_fn").value, last_name: $("b_ln").value, email: $("b_em").value, phone: $("b_ph").value, nationality: $("b_nat").value };
     try { const r = await api("/api/stays", { body }); bg.remove(); if (["stays", "planning", "today"].includes(ST.view)) shell(); openStay(r.id); } catch (e) { fail(e); }
   };
@@ -299,7 +321,8 @@ async function openStay(id, tab) {
   document.querySelectorAll(".modal-bg.stay").forEach(x => x.remove());
   const b = st.balance;
   const bg = modal(`<div class="row between"><div><h2 style="margin:0">${esc(st.code)} ${statusPill(st.status)} ${st.legal_hold ? `<span class="pill red">${T("legal_hold")}</span>` : ""}</h2>
-      <div class="muted">${T("room")} <b>${esc(st.room ? st.room.number : "—")}</b> · ${fmtDate(st.arrival)} → ${fmtDate(st.departure)} · ${st.nights} ${T("nights").toLowerCase()} · ${st.adults}+${st.children}</div></div>
+      <div class="muted">${T("room")} <b>${esc(st.room ? st.room.number : "—")}</b> · ${fmtDate(st.arrival)} → ${fmtDate(st.departure)} · ${st.nights} ${T("nights").toLowerCase()} · ${st.adults}+${st.children}
+        ${st.source ? ` · ${esc(T("src_" + st.source))}${st.ext_ref ? " " + esc(st.ext_ref) : ""}` : ""}${st.ota_prepaid ? ` <span class="pill ok">${T("ota_prepaid")}</span>` : ""}</div></div>
       <div style="text-align:right"><div class="stat" style="font-size:22px">${eur(b.due)}</div><div class="muted">${T("balance")}${b.held ? ` · ${T("preauth")}: ${eur(b.held)}` : ""}</div></div></div>
     <div class="row" style="margin:10px 0">
       ${st.status === "booked" ? `<button class="primary" id="s_ci">${T("checkin")}</button>` : ""}
@@ -548,8 +571,11 @@ function tabPayments(st, reload) {
     $("ql_c").onclick = () => { $("ql_u").select(); try { navigator.clipboard.writeText(url); } catch (e) { document.execCommand("copy"); } toast("✓"); }; };
   if (stripe) $("pp_link").onclick = () => {
     const bg = modal(`<h2>${T("paylink")}</h2><p class="muted">${T("paylink_what")}</p><label>${T("amount")} (€)</label>
-      <input id="pl_a" inputmode="decimal" value="${(due / 100).toFixed(2).replace(".", ",")}"><div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="pl_go">${T("create_link")}</button></div>`);
-    $("pl_go").onclick = async () => { try { const r = await api(`/api/stays/${st.id}/paylink`, { body: { amount: $("pl_a").value } }); bg.remove(); await reload(); showQr(r.url); } catch (e) { fail(e); } };
+      <input id="pl_a" inputmode="decimal" value="${(due / 100).toFixed(2).replace(".", ",")}">
+      ${(() => { const m = st.guests.find(g => g.id === st.main_guest_id) || {}; return m.email ? `<label class="inline" style="margin-top:8px"><input type="checkbox" id="pl_em" ${ST.s.smtp_host ? "" : "disabled"}> ${T("send_by_email")} ${esc(m.email)}</label>` : ""; })()}
+      <div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="pl_go">${T("create_link")}</button></div>`);
+    $("pl_go").onclick = async () => { try { const r = await api(`/api/stays/${st.id}/paylink`, { body: { amount: $("pl_a").value, send_email: $("pl_em") && $("pl_em").checked } });
+      bg.remove(); await reload(); if (r.emailed) toast(T("link_emailed")); showQr(r.url); } catch (e) { fail(e); } };
   };
   document.querySelectorAll("[data-qr]").forEach(b => b.onclick = () => showQr(b.dataset.qr));
   document.querySelectorAll("[data-cap]").forEach(b => b.onclick = async () => {
@@ -682,7 +708,7 @@ async function checkoutFlow(st) {
     const acc = [...bg.querySelectorAll(".aw")].filter(x => x.checked).map(x => x.value);
     if (chk.warn.some(w => !acc.includes(w))) return toast(TE("warnings_to_accept"), true);
     try { const r = await api(`/api/stays/${st.id}/checkout`, { body: { accept_warnings: acc } }); bg.remove();
-      const errs = (r.keys || []).filter(k => k.error); if (errs.length) toast("Fechadura: " + errs.map(k => k.error).join(", "), true);
+      const errs = (r.keys || []).filter(k => k.error); if (errs.length) toast(T("revoke_by_hand"), true); else if (r.receipt) toast(T("receipt_sent"));
       openStay(st.id); } catch (e) { fail(e); }
   };
 }
@@ -818,6 +844,87 @@ async function viewSiba() {
 }
 
 // ------------------------------------------------------------------ price list
+// ------------------------------------------------------------------ doors: every code on every door
+let DOOR_TAB = "codes";
+async function viewDoors() {
+  const d = await api("/api/doors").catch(fail); if (!d) return;
+  const dt = v => esc((v || "").replace("T", " ").slice(0, 16));
+  const kindPill = k => `<span class="pill ${k === "master" ? "red" : k === "guest" ? "" : "ok"}">${T("code_" + k)}</span>`;
+  const groups = []; const seen = {};
+  d.keys.forEach(k => { const id = k.grp || "k" + k.id; if (!seen[id]) { seen[id] = { ...k, rooms: [], ids: [] }; groups.push(seen[id]); }
+    seen[id].rooms.push(k.room); seen[id].ids.push(k.id); if (k.status === "failed") seen[id].status = "failed"; });
+  $("main").innerHTML = `<div class="row between"><h1>${T("doors")}</h1><div class="row"><button id="dc_chk" class="ghost">${T("check_locks")}</button>
+      <button class="primary" id="dc_new">${T("new_code")}</button></div></div>
+    <div class="tabs" style="margin-top:10px">${["codes", "locks", "history"].map(t => `<button data-dt="${t}" class="${DOOR_TAB === t ? "on" : ""}">${T("doors_" + t)}</button>`).join("")}</div>
+    <div id="db"></div>`;
+  document.querySelectorAll("[data-dt]").forEach(b => b.onclick = () => { DOOR_TAB = b.dataset.dt; viewDoors(); });
+  $("dc_new").onclick = () => codeForm(d);
+  $("dc_chk").onclick = async () => { $("dc_chk").disabled = true; try { await api("/api/doors/check", { body: {} }); toast("✓"); DOOR_TAB = "locks"; viewDoors(); } catch (e) { fail(e); $("dc_chk").disabled = false; } };
+  if (DOOR_TAB === "codes") {
+    $("db").innerHTML = groups.length ? `<table><tr><th>${T("type")}</th><th>${T("name")}</th><th>${T("doors")}</th><th>${T("code")}</th><th>${T("valid_from")}</th><th>${T("valid_to")}</th><th>${T("status")}</th><th></th></tr>
+      ${groups.map(x => `<tr><td>${kindPill(x.kind)}</td><td class="w">${x.kind === "guest" ? `${esc((x.label || "").replace(x.stay_code || "", "").trim())} <a href="#" data-s="${x.stay_id}">${esc(x.stay_code || "")}</a>` : esc(x.label || "")}</td>
+        <td class="w">${x.rooms.length > 6 ? x.rooms.length + " " + T("doors").toLowerCase() : x.rooms.map(esc).join(", ")}</td><td class="code" style="font-size:18px">${esc(x.code || "")}</td>
+        <td>${dt(x.valid_from)}</td><td>${x.valid_to && x.valid_to.startsWith("2099") ? T("no_end") : dt(x.valid_to)}</td>
+        <td><span class="pill ${x.status === "failed" ? "red" : "ok"}">${T(x.status === "failed" ? "code_failed" : "code_active")}</span></td>
+        <td>${x.kind !== "guest" && (x.kind !== "master" || can("admin")) ? `<button class="small ghost" data-rv="${x.grp || ""}" data-rk="${x.ids[0]}">${T("revoke")}</button>` : ""}</td></tr>`).join("")}</table>`
+      : `<div class="empty">${T("no_codes")}</div>`;
+    document.querySelectorAll("[data-s]").forEach(a => a.onclick = e => { e.preventDefault(); openStay(Number(a.dataset.s), "keys"); });
+    document.querySelectorAll("[data-rv]").forEach(b => b.onclick = async () => {
+      if (!confirm(T("revoke") + "?")) return;
+      try { const r = await api("/api/doors/revoke", { body: b.dataset.rv ? { grp: b.dataset.rv } : { key_id: Number(b.dataset.rk) } });
+        const errs = r.results.filter(x => x.error); if (errs.length) toast(T("revoke_by_hand"), true); viewDoors(); } catch (e) { fail(e); } });
+  } else if (DOOR_TAB === "locks") {
+    $("db").innerHTML = `<p class="muted">${T("locks_help")}</p><table><tr><th>${T("room")}</th><th>${T("lock_system")}</th><th>ID</th><th>${T("battery")}</th><th>${T("connection")}</th><th>${T("checked")}</th><th>${T("codes")}</th></tr>
+      ${d.rooms.map(r => { const st = r.state || {}; return `<tr><td><b>${esc(r.number)}</b></td><td>${esc(d.providers[r.provider] || r.provider)}${r.lock_provider ? "" : ` <span class="faint">(${T("hotel_default")})</span>`}</td>
+        <td class="muted">${esc(r.lock_ref || "—")}</td>
+        <td>${st.battery == null ? "—" : `<span class="pill ${r.low_battery ? "red" : "ok"}">${Math.round(st.battery)}%</span>`}</td>
+        <td>${st.error ? `<span class="red">${esc(TE(st.error.split(":")[0]))}</span>` : st.online === true ? `<span class="pill ok">${T("online")}</span>` : st.online === false ? `<span class="pill red">${T("lock_offline")}</span>` : "—"}</td>
+        <td class="muted">${dt(r.lock_checked) || "—"}</td><td>${r.codes}</td></tr>`; }).join("")}</table>`;
+  } else {
+    $("db").innerHTML = `<table><tr><th>${T("date")}</th><th>${T("room")}</th><th>${T("type")}</th><th>${T("name")}</th><th>${T("code")}</th><th>${T("valid_to")}</th><th>${T("status")}</th><th>${T("by")}</th></tr>
+      ${d.history.map(k => `<tr><td>${dt(k.created)}</td><td>${esc(k.room || "")}</td><td>${kindPill(k.kind)}</td><td class="w">${esc(k.label || k.stay_code || "")}</td>
+        <td class="code">${esc(k.code || "")}</td><td>${k.valid_to && k.valid_to.startsWith("2099") ? T("no_end") : dt(k.valid_to)}</td>
+        <td>${T("code_" + k.status)}${k.revoked ? " " + dt(k.revoked) : ""}${k.error ? ` <span class="red">${esc(k.error.slice(0, 60))}</span>` : ""}</td><td class="muted">${esc(k.by_user || "")}</td></tr>`).join("")}</table>`;
+  }
+}
+
+function codeForm(d) {
+  const now = new Date(); const pad2 = n => String(n).padStart(2, "0");
+  const local = x => `${x.getFullYear()}-${pad2(x.getMonth() + 1)}-${pad2(x.getDate())}T${pad2(x.getHours())}:${pad2(x.getMinutes())}`;
+  const kinds = ["staff", "cleaning"].concat(can("admin") ? ["master"] : []);
+  const bg = modal(`<div class="row between"><h2>${T("new_code")}</h2><button class="ghost" data-close>✕</button></div>
+    <div class="grid g2"><div><label>${T("type")}</label><select id="cf_k">${kinds.map(k => `<option value="${k}">${T("code_" + k)}</option>`).join("")}</select></div>
+      <div><label>${T("staff_member")}</label><select id="cf_u"><option value="">—</option>${d.users.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></div>
+      <div><label>${T("name")}</label><input id="cf_l" placeholder="${T("code_label_ph")}"></div>
+      <div><label>${T("code")}</label><input id="cf_c" inputmode="numeric" placeholder="${T("automatic")}"></div>
+      <div id="cf_from"><label>${T("valid_from")}</label><input type="datetime-local" id="cf_vf" value="${local(now)}"></div>
+      <div id="cf_to"><label>${T("valid_to")}</label><input type="datetime-local" id="cf_vt"><div class="muted" style="font-size:.8rem">${T("empty_no_end")}</div></div></div>
+    <div id="cf_rooms"><label>${T("doors")}</label><label class="inline"><input type="checkbox" id="cf_all"> ${T("all_doors")}</label>
+      <div class="pickgrid">${d.rooms.map(r => `<label class="inline"><input type="checkbox" class="cf_r" value="${r.id}"> ${esc(r.number)}</label>`).join("")}</div></div>
+    <p class="muted" id="cf_help">${T("code_help_staff")}</p>
+    <div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="cf_go">${T("save")}</button></div>`, true);
+  const sync = () => { const k = $("cf_k").value; $("cf_rooms").classList.toggle("hide", k === "master"); $("cf_to").classList.toggle("hide", k === "master");
+    $("cf_help").textContent = T("code_help_" + k);
+    if (k === "cleaning" && !$("cf_vt").value) { const e = new Date(now); e.setHours(18, 0, 0, 0); $("cf_vt").value = local(e); } };
+  $("cf_k").onchange = sync; sync();
+  $("cf_u").onchange = () => { if (!$("cf_l").value) $("cf_l").value = $("cf_u").selectedOptions[0].textContent; };
+  $("cf_all").onchange = e => bg.querySelectorAll(".cf_r").forEach(x => x.checked = e.target.checked);
+  $("cf_go").onclick = async () => {
+    const rooms = [...bg.querySelectorAll(".cf_r")].filter(x => x.checked).map(x => Number(x.value));
+    try {
+      const r = await api("/api/doors/access", { body: { kind: $("cf_k").value, label: $("cf_l").value, user_id: $("cf_u").value || null, code: $("cf_c").value,
+        rooms, all_rooms: $("cf_all").checked, valid_from: $("cf_vf").value, valid_to: $("cf_vt").value } });
+      bg.remove();
+      const failed = r.keys.filter(k => k.status === "failed");
+      modal(`<h2>${T("new_code")}</h2><div class="code" style="font-size:54px">${esc(r.code)}</div>
+        ${new Set(r.keys.map(k => k.code)).size > 1 ? `<p>${r.keys.map(k => `${esc((d.rooms.find(x => x.id === k.room_id) || {}).number || "")}: ${esc(k.code)}`).join(" · ")}</p>` : ""}
+        <p>${failed.length ? `<span class="red">${T("code_failed_rooms")}: ${failed.length}</span>` : T("code_sent")}</p>
+        <div class="row end"><button class="primary" data-close>OK</button></div>`);
+      viewDoors();
+    } catch (e) { fail(e); }
+  };
+}
+
 async function viewCatalog() {
   const r = await api("/api/catalog").catch(fail); if (!r) return;
   ST.catalog = r.items;
@@ -883,7 +990,9 @@ async function viewReports() {
         <div class="card"><h3 style="margin-top:0">${T("revenue_by_kind")}</h3>${bars(r.by_kind, x => T("k_" + x.kind), "total", eur)}</div>
         <div class="card"><h3 style="margin-top:0">${T("payments_by_method")}</h3>${bars(r.pay_by_method, x => T("m_" + x.method) === "m_" + x.method ? x.method : T("m_" + x.method), "total", eur)}</div>
         <div class="card"><h3 style="margin-top:0">${T("by_room")}</h3>${bars(r.by_room, x => x.room, "rev", eur)}</div>
-        <div class="card"><h3 style="margin-top:0">${T("sources")}</h3>${bars(r.sources.map(x => ({ k: x[0], v: x[1] })), x => x.k, "v", v => v)}</div>
+        <div class="card"><h3 style="margin-top:0">${T("sources")}</h3>${bars(r.sources.map(x => ({ k: x[0], v: x[1] })), x => T("src_" + x.k), "v", v => v)}
+          <div class="row between" style="margin-top:10px"><span class="muted">${T("commission")}</span><b>${eur(r.commission)}</b></div>
+          <div class="row between"><span class="muted">${T("net_room_revenue")}</span><b>${eur(r.net_room_revenue)}</b></div></div>
         <div class="card"><h3 style="margin-top:0">${T("nationality")}</h3>${bars(r.nationalities.slice(0, 12), x => countryName(x.nationality) || "?", "n", v => v)}</div>
         <div class="card"><h3 style="margin-top:0">${T("top_minibar")}</h3>${bars(r.minibar, x => x.description, "qty", v => v)}</div>
         <div class="card"><h3 style="margin-top:0">${T("duties")}</h3><table>
@@ -907,11 +1016,11 @@ async function viewReports() {
 // ------------------------------------------------------------------ settings
 let SET_TAB = "hotel";
 async function viewSettings() {
-  const tabs = ["hotel", "rooms", "users", "devices", "locks", "payments_set", "siba", "data", "hardware", "audit", "program"];
+  const tabs = ["hotel", "rooms", "users", "devices", "locks", "payments_set", "reception_mail", "siba", "data", "hardware", "audit", "program"];
   $("main").innerHTML = `<h1>${T("settings")}</h1><div class="tabs" style="margin-top:10px">${tabs.map(t => `<button data-st="${t}" class="${SET_TAB === t ? "on" : ""}">${T(t)}</button>`).join("")}</div><div id="sb"></div>`;
   document.querySelectorAll("[data-st]").forEach(b => b.onclick = () => { SET_TAB = b.dataset.st; viewSettings(); });
   const s = (await api("/api/settings").catch(fail) || {}).settings; if (!s) return; ST.s = s;
-  ({ hotel: setHotel, rooms: setRooms, users: setUsers, devices: setDevices, locks: setLocks, payments_set: setPayments, siba: setSiba,
+  ({ hotel: setHotel, rooms: setRooms, users: setUsers, devices: setDevices, locks: setLocks, payments_set: setPayments, reception_mail: setReception, siba: setSiba,
      data: setData, hardware: setHardware, audit: setAudit, program: setProgram }[SET_TAB])(s);
 }
 function fields(s, list) {
@@ -984,7 +1093,9 @@ function roomForm(x) {
   const own = x.id ? (x.items || []) : [];
   const bg = modal(`<h2>${T("room")} ${esc(x.number || "")}</h2><div class="grid g2"><div><label>N.º</label><input id="rf_no" value="${esc(x.number || "")}"></div>
     <div><label>Tipo</label><select id="rf_t">${ST.types.map(t => `<option value="${t.id}" ${t.id === x.type_id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></div>
-    <div><label>Piso</label><input id="rf_f" value="${esc(x.floor || "")}"></div><div><label>ID da fechadura (TTLock lockId / Nuki smartlockId)</label><input id="rf_l" value="${esc(x.lock_ref || "")}"></div></div>
+    <div><label>Piso</label><input id="rf_f" value="${esc(x.floor || "")}"></div>
+    <div><label>${T("lock_system")}</label><select id="rf_lp"><option value="">${T("hotel_default")}</option>${LOCK_SYSTEMS.map(o => `<option value="${o[0]}" ${x.lock_provider === o[0] ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></div>
+    <div style="grid-column:1/-1"><label>${T("lock_id")}</label><input id="rf_l" value="${esc(x.lock_ref || "")}"></div></div>
     <label>${T("notes")}</label><input id="rf_nt" value="${esc(x.notes || "")}">
     <label class="inline"><input type="checkbox" id="rf_o" ${x.out_of_order ? "checked" : ""}> ${T("out_of_order")}</label>
     <label class="inline"><input type="checkbox" id="rf_own" ${x.id ? "" : ""}> Lista própria deste quarto (senão usa a do tipo)</label>
@@ -992,6 +1103,7 @@ function roomForm(x) {
     <div class="row between"><span>${x.id ? `<button class="ghost" id="rf_del">${T("remove")}</button>` : ""}</span><span class="row"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="rf_go">${T("save")}</button></span></div>`, true);
   $("rf_own").onchange = e => $("rf_items").classList.toggle("hide", !e.target.checked);
   $("rf_go").onclick = async () => { try { await api("/api/rooms", { body: { id: x.id, number: $("rf_no").value, type_id: $("rf_t").value, floor: $("rf_f").value, lock_ref: $("rf_l").value,
+    lock_provider: $("rf_lp").value,
     notes: $("rf_nt").value, out_of_order: $("rf_o").checked, items: $("rf_own").checked ? readItems(bg) : undefined } }); bg.remove(); setRooms(); } catch (e) { fail(e); } };
   if ($("rf_del")) $("rf_del").onclick = async () => { if (!confirm(T("remove") + "?")) return; try { await api(`/api/rooms/${x.id}`, { method: "DELETE" }); bg.remove(); setRooms(); } catch (e) { fail(e); } };
 }
@@ -1025,17 +1137,46 @@ async function setDevices(s) {
       <img src="/api/qr.svg?t=${encodeURIComponent(full)}" alt="" onerror="this.remove()"></div>`; } catch (e) { fail(e); } };
   document.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { if (!confirm(T("remove") + "?")) return; await api(`/api/devices/${b.dataset.rm}`, { method: "DELETE" }).catch(fail); setDevices(s); });
 }
+const LOCK_SYSTEMS = [["manual", "Manual (qualquer fechadura)"], ["ttlock", "TTLock / TTHotel"], ["nuki", "Nuki"], ["igloo", "igloohome"],
+  ["tuya", "Tuya / Smart Life"], ["seam", "Seam (Salto KS, Yale, Tedee, dormakaba e outras)"]];
 function setLocks(s) {
-  $("sb").innerHTML = `<p class="muted">Manual: o programa cria o código e o staff programa a fechadura (ou entrega a chave). TTLock e Nuki: o código é enviado para a fechadura com a validade da estadia. O ID de cada fechadura escreve-se no quarto.</p>` +
-    fields(s, [["lock_provider", "Sistema", "select", [["manual", "Manual (qualquer fechadura)"], ["ttlock", "TTLock / TTHotel"], ["nuki", "Nuki"]]], ["lock_code_length", "Algarismos do código", "number"],
-      ["ttlock_api", "TTLock API"], ["ttlock_client_id", "TTLock clientId"], ["ttlock_client_secret", "TTLock clientSecret", "secret"], ["ttlock_user", "TTLock utilizador"],
-      ["ttlock_password", "TTLock palavra-passe (guardada só como hash)", "secret"], ["nuki_token", "Nuki API token", "secret"]]);
+  $("sb").innerHTML = `<p class="muted">${T("locks_settings_help")}</p>` +
+    fields(s, [["lock_provider", T("lock_system_default"), "select", LOCK_SYSTEMS], ["lock_code_length", T("code_digits"), "number"],
+      ["lock_low_battery", T("low_battery_at"), "number"]]) +
+    `<details class="card" style="margin-top:12px" ${s.lock_provider === "ttlock" ? "open" : ""}><summary><b>TTLock / TTHotel</b></summary><p class="muted">${T("help_ttlock")}</p>${fields(s, [["ttlock_api", "TTLock API"], ["ttlock_client_id", "clientId"], ["ttlock_client_secret", "clientSecret", "secret"], ["ttlock_user", T("username")],
+      ["ttlock_password", T("password_hash_only"), "secret"]])}</details>
+    <details class="card" ${s.lock_provider === "nuki" ? "open" : ""}><summary><b>Nuki</b></summary><p class="muted">${T("help_nuki")}</p>${fields(s, [["nuki_token", "Nuki API token", "secret"]])}</details>
+    <details class="card" ${s.lock_provider === "igloo" ? "open" : ""}><summary><b>igloohome</b></summary><p class="muted">${T("help_igloo")}</p>${fields(s, [["igloo_client_id", "Client ID"], ["igloo_client_secret", "Client secret", "secret"]])}</details>
+    <details class="card" ${s.lock_provider === "tuya" ? "open" : ""}><summary><b>Tuya / Smart Life</b></summary><p class="muted">${T("help_tuya")}</p>${fields(s, [["tuya_client_id", "Access ID"], ["tuya_secret", "Access secret", "secret"],
+      ["tuya_api", T("region"), "select", [["https://openapi.tuyaeu.com", "Europa (tuyaeu)"], ["https://openapi.tuyaus.com", "EUA (tuyaus)"], ["https://openapi.tuyacn.com", "China (tuyacn)"]]]])}</details>
+    <details class="card" ${s.lock_provider === "seam" ? "open" : ""}><summary><b>Seam</b></summary><p class="muted">${T("help_seam")}</p>${fields(s, [["seam_api_key", "API key", "secret"]])}</details>`;
+  // one save button for everything on this tab
+  document.querySelectorAll("#sb #set_save").forEach((b, n) => { if (n) b.parentElement.remove(); });
   wireSave();
 }
 function setPayments(s) {
-  $("sb").innerHTML = `<p class="muted">${T("card_rule")}</p>` + fields(s, [["payment_provider", "Terminal", "select", [["manual", "Terminal do banco (registo manual)"], ["stripe", "Stripe Terminal"]]],
-    ["preauth_default_cents", "Garantia por defeito", "money"], ["stripe_secret", "Stripe secret key", "secret"], ["stripe_reader", "Stripe reader ID (tmr_...)"]]);
+  $("sb").innerHTML = `<p class="muted">${T("card_rule")}</p>` + fields(s, [["payment_provider", T("terminal"), "select", [["manual", T("terminal_manual")], ["stripe", "Stripe Terminal"]]],
+    ["preauth_default_cents", T("guarantee_default"), "money"], ["stripe_secret", "Stripe secret key", "secret"], ["stripe_reader", T("stripe_reader_desk")],
+    ["kiosk_pay_qr", T("kiosk_pay_qr"), "check"], ["kiosk_pay_reader", T("kiosk_pay_reader"), "check"], ["stripe_kiosk_reader", T("stripe_reader_kiosk")]]) +
+    `<p class="muted">${T("kiosk_pay_help")}</p>`;
   wireSave();
+}
+function setReception(s) {
+  $("sb").innerHTML = `<h3 style="margin-top:0">${T("reception_hours")}</h3><p class="muted">${T("reception_hours_help")}</p>` +
+    fields(s, [["reception_hours_on", T("reception_hours_on"), "check"], ["reception_open", T("opens"), "time"], ["reception_close", T("closes"), "time"],
+      ["email_receipts", T("email_receipts"), "check"], ["smtp_host", T("smtp_host")], ["smtp_port", T("smtp_port"), "number"],
+      ["smtp_security", T("smtp_security"), "select", [["starttls", "STARTTLS (587)"], ["ssl", "SSL (465)"], ["none", T("none")]]],
+      ["smtp_user", T("username")], ["smtp_password", T("password"), "secret"], ["smtp_from", T("smtp_from")],
+      ["ota_channels", T("ota_channels")], ["booking_commission_pct", T("commission_default"), "number"], ["ota_close_tasks", T("ota_close_tasks"), "check"]]) +
+    `<div class="row" style="margin-top:10px"><input id="em_to" placeholder="${T("email")}" value="${esc(s.hotel_email || "")}" style="max-width:280px"><button id="em_test">${T("email_test")}</button></div>
+     <p class="muted">${T("smtp_help")}</p>`;
+  // the platform list is shown as text: "booking.com, airbnb"
+  const oc = document.querySelector('#sb [data-k="ota_channels"]'); if (oc) oc.value = (s.ota_channels || []).join(", ");
+  // headings between the groups of fields
+  const before = (k, title) => { const el = document.querySelector(`#sb [data-k="${k}"]`); if (el) (el.closest("label.inline") || el.parentElement).insertAdjacentHTML("beforebegin", `<h3 style="grid-column:1/-1;margin-bottom:0">${title}</h3>`); };
+  before("email_receipts", T("email")); before("ota_channels", T("booking_platforms"));
+  wireSave();
+  $("em_test").onclick = async () => { try { await api("/api/email/test", { body: { to: $("em_to").value } }); toast(T("email_test_ok")); } catch (e) { fail(e); } };
 }
 function setSiba(s) {
   $("sb").innerHTML = fields(s, [["siba_on", "Comunicar hóspedes estrangeiros (SIBA)", "check"], ["siba_unit", "Unidade hoteleira (NIF)"], ["siba_establishment", "Estabelecimento"],

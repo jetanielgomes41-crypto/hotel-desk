@@ -20,7 +20,7 @@ else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.environ.get("HOTEL_DESK_HOME") or APP_DIR      # same place as core.APP_DIR
 UPDATE_DIR = os.path.join(APP_DIR, "update")
-MODULES = ("core", "countries_iso", "mrz", "hardware", "locks", "payments", "siba", "emrtd", "hotel")       # load order: each one may import the ones before
+MODULES = ("core", "countries_iso", "mrz", "hardware", "locks", "payments", "siba", "emrtd", "mailer", "hotel")       # load order: each one may import the ones before
 
 try:
     from build_info import BUILD

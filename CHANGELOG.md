@@ -3,6 +3,19 @@
 Each version says how to install it. The UPDATE zip works on a computer that already has the program; the Setup
 file installs or updates.
 
+## V0.2.1
+Main: door codes for every lock brand, kiosk payment, check-out with nobody at the desk
+Install with the UPDATE zip over V0.2.0, or with the Setup. Over V0.1.x use the Setup.
+- New Doors screen: every active code on every door (guests, staff, cleaning, master), the locks' battery and connection, and the history of who made or cancelled each code
+- Staff, cleaning and master codes: one code on the doors chosen, with start and end time (cleaning) or no end (staff, master). Master codes only by an administrator
+- Lock brands: TTLock / TTHotel, Nuki, igloohome (codes work with the lock offline), Tuya / Smart Life, and Seam (Salto KS, Yale, Tedee, dormakaba Oracode and others). Each room can use its own brand. None tested on real locks yet
+- A code that does not reach the lock, or cannot be cancelled on it, becomes a task on the Today screen with what to do by hand
+- Kiosk check-out: the guest pays the bill on the phone (QR code: MB WAY, Multibanco, card) or on a Stripe card reader next to the kiosk
+- Reception hours and a "Reception away" button. With nobody at the desk, a guest who owes can leave: the card guarantee pays what it covers (Stripe charges it at once; on the bank terminal it becomes a task with the deadline), and the rest goes by payment link to the guest's email and onto the list of amounts owed
+- Email from the hotel's mailbox: the bill at check-out, payment links. Settings > Reception and email, with a test button
+- Booking.com and other platforms run by hand: booking number, commission and "paid to the platform" on the booking; every booking, change or cancellation made here becomes a task to close or reopen those nights on the platform; reports show commissions and room revenue net of them
+- Today screen: tasks with a Done button (a guarantee charged on the terminal is recorded as paid when ticked)
+
 ## V0.2.0
 Main: planning, payments made clear, passport chip, full reports
 Connecting a phone or tablet: a QR code on the reception screen opens the page with the code already filled in.

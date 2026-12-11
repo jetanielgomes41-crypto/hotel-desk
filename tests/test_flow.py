@@ -257,10 +257,26 @@ def test_unpaired_device_and_pairing_and_kiosk(desk):
     assert f.json["stay"]["id"] == sid
     co = remote.get(f"/api/kiosk/{sid}/checkout", environ_base=env).json
     water = next(m for m in co["minibar"] if m["name_en"] == "Water 0.5 L")
-    r = remote.post(f"/api/kiosk/{sid}/checkout", json={"minibar": {str(water["catalog_id"]): 1}}, headers=H, environ_base=env)
-    assert r.json["ok"] is True, r.json
+    assert co["pay"] == {"qr": False, "reader": False} and co["desk_open"] is True
+    # declaring twice replaces the first declaration
+    remote.post(f"/api/kiosk/{sid}/checkout", json={"action": "declare", "minibar": {str(water["catalog_id"]): 3}}, headers=H, environ_base=env)
+    d = remote.post(f"/api/kiosk/{sid}/checkout", json={"action": "declare", "minibar": {str(water["catalog_id"]): 1}}, headers=H, environ_base=env)
+    assert len([x for x in d.json["charges"] if "declarado" in x["description"]]) == 1
+    # someone at the desk: a guest who owes is sent there
+    r = remote.post(f"/api/kiosk/{sid}/checkout", json={"action": "finish"}, headers=H, environ_base=env)
+    assert r.json["ok"] is False and r.json["go_to_desk"] is True, r.json
+    # nobody at the desk: the guarantee covers it, a task tells staff to charge it on the bank terminal
+    assert post(desk, "/api/reception", {"away": True}).json["open"] is False
+    r = remote.post(f"/api/kiosk/{sid}/checkout", json={"action": "finish"}, headers=H, environ_base=env)
+    assert r.json["ok"] is True and r.json["guarantee"] == r.json["owed"] > 0, r.json
     st = desk.get(f"/api/stays/{sid}").json["stay"]
     assert st["status"] == "out" and any("declarado" in c["description"] for c in st["charges"])
+    tasks = desk.get("/api/tasks").json["tasks"]
+    t = next(x for x in tasks if x["kind"] == "capture_guarantee" and x["stay_id"] == sid)
+    assert t["amount_cents"] == r.json["owed"] and "terminal" in t["text"]
+    assert post(desk, f"/api/tasks/{t['id']}/done").status_code == 200
+    assert desk.get(f"/api/stays/{sid}").json["stay"]["balance"]["due"] == 0       # recorded as captured
+    post(desk, "/api/reception", {"away": False})
 
 
 def test_staff_phone_needs_login_and_role(desk):
@@ -478,6 +494,140 @@ def test_paylink_with_fake_stripe(desk, monkeypatch):
     assert post(desk, f"/api/stays/{sid}/paylink", {"action": "check", "payment_id": pid}).json["paid"] is True
     p = [p for p in desk.get(f"/api/stays/{sid}").json["stay"]["payments"] if p["id"] == pid][0]
     assert p["status"] == "done" and p["amount_cents"] == 5000
+
+
+def test_ota_close_and_reopen_tasks(desk):
+    """A booking made outside Booking.com asks staff to close those nights there; a change asks to reopen the freed ones."""
+    rid = room_id(desk, "103")
+    a, d = (TODAY + timedelta(days=30)).isoformat(), (TODAY + timedelta(days=33)).isoformat()
+    sid = post(desk, "/api/stays", {"arrival": a, "departure": d, "room_id": rid, "source": "phone",
+                                    "guest": {"first_name": "Ana", "last_name": "Costa"}}).json["id"]
+    tasks = [t for t in desk.get("/api/tasks").json["tasks"] if t["stay_id"] == sid]
+    assert len(tasks) == 1 and tasks[0]["kind"] == "ota_close" and "booking.com" in tasks[0]["text"] and "3 noites" in tasks[0]["text"]
+    assert post(desk, f"/api/tasks/{tasks[0]['id']}/done").status_code == 200
+    # one night shorter: reopen only the freed night
+    st = desk.get(f"/api/stays/{sid}").json["stay"]
+    post(desk, "/api/stays", {"id": sid, "arrival": a, "departure": (TODAY + timedelta(days=32)).isoformat(), "room_id": rid,
+                              "rate": "80", "adults": 2, "source": "phone"})
+    tasks = [t for t in desk.get("/api/tasks").json["tasks"] if t["stay_id"] == sid]
+    assert [t["kind"] for t in tasks] == ["ota_reopen"] and "1 noite" in tasks[0]["text"], tasks
+    post(desk, f"/api/tasks/{tasks[0]['id']}/done")
+    # cancelled: reopen the rest
+    post(desk, f"/api/stays/{sid}/status", {"status": "cancelled"})
+    tasks = [t for t in desk.get("/api/tasks").json["tasks"] if t["stay_id"] == sid]
+    assert [t["kind"] for t in tasks] == ["ota_reopen"] and "2 noites" in tasks[0]["text"]
+    # a Booking.com booking itself needs no task, and keeps its reference and commission
+    sid2 = post(desk, "/api/stays", {"arrival": a, "departure": d, "room_id": rid, "source": "booking.com", "ext_ref": "4123456789",
+                                     "commission_pct": "15", "ota_prepaid": True, "guest": {"first_name": "Bo", "last_name": "Li"}}).json["id"]
+    assert not [t for t in desk.get("/api/tasks").json["tasks"] if t["stay_id"] == sid2]
+    st2 = desk.get(f"/api/stays/{sid2}").json["stay"]
+    assert st2["ext_ref"] == "4123456789" and st2["commission_pct"] == 15 and st2["ota_prepaid"] == 1
+
+
+def test_door_codes_staff_cleaning_master(desk):
+    rooms = [room_id(desk, n) for n in ("101", "102")]
+    r = post(desk, "/api/doors/access", {"kind": "cleaning", "label": "Limpeza manhã", "rooms": rooms,
+                                        "valid_from": core.now()[:16], "valid_to": (TODAY + timedelta(days=7)).isoformat() + "T12:00"})
+    assert r.status_code == 200, r.json
+    code = r.json["code"]
+    assert len(r.json["keys"]) == 2 and {k["code"] for k in r.json["keys"]} == {code}
+    d = desk.get("/api/doors").json
+    grp = r.json["keys"][0]["grp"]
+    assert len([k for k in d["keys"] if k["grp"] == grp]) == 2
+    # the same code cannot be given again on those doors
+    again = post(desk, "/api/doors/access", {"kind": "staff", "label": "Rui", "rooms": rooms[:1], "code": code})
+    assert again.json["error"] == "code_in_use"
+    assert post(desk, "/api/doors/access", {"kind": "staff", "label": "Rui", "rooms": rooms[:1], "code": "123456"}).json["error"] == "code_weak"
+    m = post(desk, "/api/doors/access", {"kind": "master", "label": "Dono", "all_rooms": True})
+    assert m.status_code == 200 and all(k["valid_to"].startswith("2099") for k in m.json["keys"])
+    assert post(desk, "/api/doors/revoke", {"grp": grp}).status_code == 200
+    d = desk.get("/api/doors").json
+    assert not [k for k in d["keys"] if k["grp"] == grp]
+    assert any(h["grp"] == grp and h["status"] == "revoked" for h in d["history"])
+
+
+def test_reception_hours():
+    s = {"reception_hours_on": True, "reception_open": "08:00", "reception_close": "20:00", "reception_away": False}
+    from datetime import datetime as dt
+    assert hotel.desk_open(s, dt(2026, 1, 1, 9, 0)) and not hotel.desk_open(s, dt(2026, 1, 1, 21, 0))
+    assert not hotel.desk_open({**s, "reception_away": True}, dt(2026, 1, 1, 9, 0))
+    night = {**s, "reception_open": "22:00", "reception_close": "02:00"}
+    assert hotel.desk_open(night, dt(2026, 1, 1, 23, 30)) and hotel.desk_open(night, dt(2026, 1, 1, 1, 0))
+    assert not hotel.desk_open(night, dt(2026, 1, 1, 12, 0))
+    assert hotel.desk_open({"reception_hours_on": False})
+
+
+def test_lock_providers_requests(monkeypatch):
+    """The cloud providers send what each brand's API expects (checked against a fake cloud, not real locks)."""
+    import json as _json
+    import locks
+    sent = []
+
+    def fake_http(method, url, data=None, headers=None, form=False, timeout=15):
+        sent.append((method, url, data, headers))
+        if "oauth2/token" in url:
+            return 200, {"access_token": "tok", "expires_in": 3600}
+        if "/algopin/" in url:
+            return 200, {"pin": "4642226", "pinId": "CC00"}
+        if "access_codes/create" in url:
+            return 200, {"access_code": {"access_code_id": "ac1", "code": data["code"]}}
+        if "devices/get" in url:
+            return 200, {"device": {"properties": {"online": True, "battery_level": 0.18}}}
+        return 200, {}
+    monkeypatch.setattr(locks, "_http", fake_http)
+    room = {"id": 1, "number": "101", "lock_ref": "IGL1"}
+    ig = locks.Igloo({"igloo_client_id": "a", "igloo_client_secret": "b"})
+    r = ig.issue(room, "F74NP3", "", "2026-03-12T15:20:00", "2026-03-14T11:00:00")
+    m, url, data, _ = sent[-1]
+    assert url.endswith("/devices/IGL1/algopin/hourly") and r["code"] == "4642226"
+    assert data["startDate"].startswith("2026-03-12T15:00:00") and data["endDate"].startswith("2026-03-14T11:00:00")
+    r = ig.issue(room, "Staff", "", "2026-03-12T15:00:00", "2026-05-12T15:00:00")
+    assert sent[-1][1].endswith("/algopin/daily")
+    r = ig.issue(room, "Dono", "", "2026-03-12T15:00:00", locks.FOREVER)
+    assert sent[-1][1].endswith("/algopin/permanent") and "endDate" not in sent[-1][2]
+    with pytest.raises(locks.LockError):
+        ig.revoke({"provider_ref": "IGL1:CC00"}, room)
+    se = locks.Seam({"seam_api_key": "k"})
+    r = se.issue({"lock_ref": "dev9"}, "F74NP3", "385917", "2026-03-12T15:00:00", "2026-03-14T11:00:00")
+    assert r["provider_ref"] == "dev9:ac1" and sent[-1][2]["starts_at"] and sent[-1][2]["code"] == "385917"
+    assert se.status({"lock_ref": "dev9"})["battery"] == 18
+
+
+def test_tuya_password_encryption():
+    """Tuya: the ticket key is decrypted with the access secret, then encrypts the password (AES-ECB, hex)."""
+    from Crypto.Cipher import AES
+    from Crypto.Util.Padding import pad, unpad
+    import locks
+    secret = "abcdefghijklmnopqrstuvwxyz123456"
+    inner = "0123456789abcdef"
+    ticket_key = AES.new(secret.encode(), AES.MODE_ECB).encrypt(pad(inner.encode(), 16)).hex()
+    t = locks.Tuya({"tuya_client_id": "cid", "tuya_secret": secret})
+    enc = t._encrypt(ticket_key, "385917")
+    assert unpad(AES.new(inner.encode(), AES.MODE_ECB).decrypt(bytes.fromhex(enc)), 16) == b"385917"
+    h = t._sign("GET", "/v1.0/token?grant_type=1", "")
+    assert h["client_id"] == "cid" and len(h["sign"]) == 64 and h["sign"].isupper()
+
+
+def test_failed_lock_makes_a_task(desk):
+    """A lock cloud that does not answer: the code is still given, and a task tells staff to set it by hand."""
+    post(desk, "/api/settings", {"lock_provider": "seam"})                 # no Seam key: the provider refuses
+    rid = room_id(desk, "101")
+    sid = post(desk, "/api/stays", {"arrival": TODAY.isoformat(), "departure": (TODAY + timedelta(days=1)).isoformat(),
+                                    "room_id": rid, "source": "booking.com", "guest": {"first_name": "Zé", "last_name": "Lock"}}).json["id"]
+    with core.db(True) as con:
+        s = core.get_settings(con)
+        st = hotel.get_stay(con, sid)
+        room = core.one(con.execute("SELECT * FROM rooms WHERE id=?", (rid,)))
+        k = locks_issue(con, s, st, room)
+    assert k["status"] == "failed" and k["code"]
+    t = [x for x in desk.get("/api/tasks").json["tasks"] if x["kind"] == "lock_code" and x["stay_id"] == sid]
+    assert t and k["code"] in t[0]["text"]
+    post(desk, "/api/settings", {"lock_provider": "manual"})
+
+
+def locks_issue(con, s, st, room):
+    import locks
+    return locks.issue_key(con, s, st, room)
 
 
 def test_restore_backup(desk, tmp_path):

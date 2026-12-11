@@ -150,25 +150,94 @@ async function checkoutStep() {
         <span>${esc(nm(it))} <span class="muted">${eur(it.price_cents)}</span></span>
         <span class="row"><button data-m="${it.catalog_id}" data-d="-1">−</button><b style="min-width:40px;text-align:center">${taken[it.catalog_id] || 0}</b>
         <button data-m="${it.catalog_id}" data-d="1">+</button></span></div>`).join("")}</div>` : ""}
-      <div class="card">${d.charges.map(c => `<div class="row between"><span>${esc(c.description)}</span><span>${eur(c.total)}</span></div>`).join("")}
+      <div class="card">${d.charges.map(c => `<div class="kline"><span>${esc(c.description)}</span><span>${eur(c.total)}</span></div>`).join("")}
         <div class="row between" style="font-weight:700;margin-top:8px"><span>${K("total")}</span><span>${eur(d.balance.due + extra)}</span></div></div>
       <div id="msg" class="red"></div>
-      <div class="row end"><button class="primary" id="go">${K("checkout")}</button></div>`;
+      <div class="row end"><button class="primary" id="go">${K("continue")}</button></div>`;
     wire(draw);
     document.querySelectorAll("[data-m]").forEach(b => b.onclick = () => {
       const id = b.dataset.m, it = d.minibar.find(x => String(x.catalog_id) === id);
       taken[id] = Math.max(0, Math.min(it.qty, (taken[id] || 0) + Number(b.dataset.d))); draw(); });
     $("go").onclick = async () => {
       $("go").disabled = true;
-      try {
-        const r = await api(`/api/kiosk/${stay.id}/checkout`, { body: { minibar: taken } });
-        if (!r.ok) return desk(r.reasons);
-        root().innerHTML = header(false) + `<h2 style="font-size:44px;margin-top:60px">${K("bye")}</h2>`;
-        wire(() => {}); clearTimeout(idleT); idleT = setTimeout(home, 8000);
-      } catch (e) { desk([e.message]); }
+      try { billStep(await api(`/api/kiosk/${stay.id}/checkout`, { body: { action: "declare", minibar: taken } }), d); }
+      catch (e) { desk([e.message]); }
     };
   };
   draw();
+}
+
+// The bill after the minibar: pay here (phone QR or card reader), at the desk, or leave on the guarantee.
+function billStep(r, d, msg) {
+  const due = r.balance.due;
+  const covered = d.card_on_file && r.balance.held > 0 ? Math.min(due, r.balance.held) : 0;
+  const leaveNote = due > 0 && !r.desk_open ? (covered ? K("leave_guarantee").replace("{a}", eur(covered)) : K("leave_link")) : "";
+  root().innerHTML = header(true) + `<h2>${K("checkout")} · ${K("room")} ${esc(stay.room || "")}</h2>
+    <div class="card">${r.charges.map(c => `<div class="kline"><span>${esc(c.description)}</span><span>${eur(c.total)}</span></div>`).join("")}
+      <div class="row between" style="font-weight:700;margin-top:8px"><span>${K("total")}</span><span>${eur(due)}</span></div></div>
+    ${due <= 0 ? `<p>${K("nothing_due")}</p>` : `<div class="kbig kpay" style="margin-top:14px">
+      ${r.pay.qr ? `<button class="primary" id="pq">${K("pay_phone")}</button>` : ""}
+      ${r.pay.reader ? `<button class="primary" id="pr">${K("pay_card")}</button>` : ""}</div>`}
+    ${leaveNote ? `<p class="muted" style="font-size:17px">${esc(leaveNote)}</p>` : ""}
+    <div id="msg" class="red">${msg ? esc(msg) : ""}</div>
+    <div class="row end"><button class="${due > 0 && (r.pay.qr || r.pay.reader) ? "" : "primary"}" id="fin">${due > 0 && r.desk_open ? K("pay_desk") : K("finish")}</button></div>`;
+  wire(() => billStep(r, d, msg));
+  if ($("pq")) $("pq").onclick = () => payStep("pay_qr", r, d);
+  if ($("pr")) $("pr").onclick = () => payStep("pay_reader", r, d);
+  $("fin").onclick = async () => {
+    if (due > 0 && r.desk_open) return desk(["balance_due"]);
+    $("fin").disabled = true;
+    try {
+      const x = await api(`/api/kiosk/${stay.id}/checkout`, { body: { action: "finish" } });
+      if (!x.ok) return desk(x.reasons);
+      const notes = [];
+      if (x.guarantee) notes.push(K("left_guarantee").replace("{a}", eur(x.guarantee)));
+      if (x.owed > x.guarantee) notes.push(x.link_sent ? K("left_link") : K("left_contact"));
+      bye(notes);
+    } catch (e) { desk([e.message]); }
+  };
+}
+
+async function payStep(how, r, d) {
+  let p;
+  try { p = await api(`/api/kiosk/${stay.id}/checkout`, { body: { action: how } }); }
+  catch (e) { return billStep(r, d, K("pay_failed")); }
+  root().innerHTML = header(false) + `<h2>${eur(p.amount)}</h2>
+    ${how === "pay_qr" ? `<p style="font-size:20px">${K("scan_qr_pay")}</p><img class="kqr" src="/api/qr.svg?t=${encodeURIComponent(p.url)}" alt="">`
+      : `<p style="font-size:22px">${K("tap_card")}</p>`}
+    <p class="muted" id="wait">${K("waiting_pay")}</p>
+    <div class="row end"><button class="ghost" id="stop">${K("stop_pay")}</button></div>`;
+  clearTimeout(idleT);
+  let done = false, tries = 0;
+  const stop = async () => { done = true; clearTimeout(t);
+    await api(`/api/kiosk/${stay.id}/checkout`, { body: { action: "pay_cancel", payment_id: p.payment_id } }).catch(() => {});
+    const fresh = await api(`/api/kiosk/${stay.id}/checkout`, { body: { action: "declare" } }).catch(() => r);
+    billStep(fresh, d); resetIdle(); };
+  $("stop").onclick = stop;
+  let t = null;
+  const poll = async () => {
+    if (done) return;
+    tries++;
+    try {
+      const c = await api(`/api/kiosk/${stay.id}/checkout`, { body: { action: "pay_check", payment_id: p.payment_id } });
+      if (c.paid) {
+        done = true;
+        $("wait").textContent = K("paid_ok");
+        const x = await api(`/api/kiosk/${stay.id}/checkout`, { body: { action: "finish" } });
+        if (!x.ok) return desk(x.reasons);
+        return bye([K("paid_ok")]);
+      }
+    } catch (e) {}
+    if (tries > 200) return stop();                 // about 10 minutes
+    t = setTimeout(poll, 3000);
+  };
+  t = setTimeout(poll, 3000);
+}
+
+function bye(notes) {
+  root().innerHTML = header(false) + `<h2 style="font-size:44px;margin-top:60px">${K("bye")}</h2>
+    ${(notes || []).map(n => `<p style="font-size:20px">${esc(n)}</p>`).join("")}`;
+  wire(() => {}); clearTimeout(idleT); idleT = setTimeout(home, notes && notes.length ? 15000 : 8000);
 }
 
 function desk(reasons) {

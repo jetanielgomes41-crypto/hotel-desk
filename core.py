@@ -122,7 +122,26 @@ CREATE TABLE IF NOT EXISTS siba (
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, ts TEXT, who TEXT, device TEXT, action TEXT, entity TEXT, entity_id INTEGER, detail TEXT);
 CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, stay_id INTEGER, room_id INTEGER, amount_cents INTEGER,
+  text TEXT, ref TEXT, data TEXT, due TEXT, created TEXT, done_at TEXT, done_by TEXT);
+CREATE INDEX IF NOT EXISTS tasks_open ON tasks(done_at, kind);
 """
+
+# Columns added after V0.2.0. Each is added once, on an existing database, when the program starts.
+MIGRATIONS = [
+    ("keys", "kind", "TEXT NOT NULL DEFAULT 'guest'"), ("keys", "label", "TEXT"), ("keys", "grp", "TEXT"),
+    ("keys", "by_user", "TEXT"), ("keys", "user_id", "INTEGER"),
+    ("rooms", "lock_provider", "TEXT"), ("rooms", "lock_state", "TEXT"), ("rooms", "lock_checked", "TEXT"),
+    ("stays", "ext_ref", "TEXT"), ("stays", "commission_pct", "REAL"), ("stays", "ota_prepaid", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+
+def migrate(con):
+    for table, col, decl in MIGRATIONS:
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        if col not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
 
 def connect():
@@ -168,6 +187,7 @@ def init_db():
         con = connect()
         try:
             con.executescript(SCHEMA)
+            migrate(con)
         finally:
             con.close()
     _INIT_DONE["path"] = DB_PATH
@@ -245,6 +265,19 @@ DEFAULTS = {
     "ttlock_client_id": "", "ttlock_client_secret": "", "ttlock_user": "", "ttlock_password_md5": "",
     "ttlock_api": "https://euapi.ttlock.com",
     "nuki_token": "",
+    "igloo_client_id": "", "igloo_client_secret": "",
+    "tuya_client_id": "", "tuya_secret": "", "tuya_api": "https://openapi.tuyaeu.com",
+    "seam_api_key": "",
+    "lock_low_battery": 25,               # % below which the Today screen warns
+    # reception hours: outside them, or when "away" is on, the kiosk lets guests leave on the card guarantee
+    "reception_hours_on": False, "reception_open": "08:00", "reception_close": "20:00", "reception_away": False,
+    "reception_away_since": "",
+    "kiosk_pay_qr": True, "kiosk_pay_reader": False, "stripe_kiosk_reader": "",
+    # email (receipts, payment links)
+    "smtp_host": "", "smtp_port": 587, "smtp_security": "starttls", "smtp_user": "", "smtp_password": "",
+    "smtp_from": "", "email_receipts": True,
+    # booking platforms handled by hand: a task reminds staff to close / reopen the dates there
+    "ota_channels": ["booking.com"], "ota_close_tasks": True, "booking_commission_pct": 15,
     "payment_provider": "manual", "preauth_default_cents": 10000, "preauth_per_night_cents": 0,
     "stripe_secret": "", "stripe_reader": "",
     "terms_text_pt": "", "terms_text_en": "", "logo_set": "",
@@ -269,7 +302,8 @@ def get_settings(con=None):
             ctx.__exit__(None, None, None)
 
 
-SECRET_KEYS = {"siba_key", "ttlock_client_secret", "ttlock_password_md5", "nuki_token", "stripe_secret"}
+SECRET_KEYS = {"siba_key", "ttlock_client_secret", "ttlock_password_md5", "nuki_token", "stripe_secret",
+               "igloo_client_secret", "tuya_secret", "seam_api_key", "smtp_password"}
 
 
 def public_settings(s):
@@ -442,6 +476,33 @@ def audit(con, who, action, entity="", entity_id=None, detail="", device=""):
     con.execute("INSERT INTO audit(ts, who, device, action, entity, entity_id, detail) VALUES(?,?,?,?,?,?,?)",
                 (now(), who or "", device or "", action, entity, entity_id,
                  detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)))
+
+
+# ------------------------------------------------------------------ tasks (things staff must do outside the program)
+# kinds: capture_guarantee (charge the guarantee on the bank terminal), collect_debt (guest left owing, no guarantee),
+#        ota_close / ota_reopen (close or reopen dates on Booking.com and other platforms run by hand),
+#        lock_code (a code did not reach the lock: set it by hand), lock_revoke (a code could not be cancelled on the lock)
+
+def add_task(con, kind, text, stay_id=None, room_id=None, amount_cents=None, ref="", due=None, data=None):
+    """One open task per kind, stay and ref: a repeat updates the text instead of adding a second line."""
+    raw = json.dumps(data) if data is not None else None
+    old = con.execute("SELECT id FROM tasks WHERE kind=? AND COALESCE(stay_id,0)=? AND COALESCE(ref,'')=? AND done_at IS NULL",
+                      (kind, stay_id or 0, ref or "")).fetchone()
+    if old:
+        con.execute("UPDATE tasks SET text=?, amount_cents=?, room_id=?, due=?, data=? WHERE id=?",
+                    (text, amount_cents, room_id, due, raw, old[0]))
+        return old[0]
+    return con.execute("""INSERT INTO tasks(kind, stay_id, room_id, amount_cents, text, ref, data, due, created)
+                          VALUES(?,?,?,?,?,?,?,?,?)""", (kind, stay_id, room_id, amount_cents, text, ref or "", raw, due,
+                                                         now())).lastrowid
+
+
+def close_tasks(con, kind, stay_id, by="system", ref=None):
+    sql, args = "UPDATE tasks SET done_at=?, done_by=? WHERE kind=? AND stay_id=? AND done_at IS NULL", [now(), by, kind, stay_id]
+    if ref is not None:
+        sql += " AND COALESCE(ref,'')=?"
+        args.append(ref)
+    return con.execute(sql, args).rowcount
 
 
 # ------------------------------------------------------------------ guest files

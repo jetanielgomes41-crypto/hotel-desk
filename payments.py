@@ -78,8 +78,8 @@ def balance(con, stay_id):
 class Stripe:
     API = "https://api.stripe.com/v1"
 
-    def __init__(self, s):
-        self.key, self.reader = s.get("stripe_secret"), s.get("stripe_reader")
+    def __init__(self, s, reader=None):
+        self.key, self.reader = s.get("stripe_secret"), reader or s.get("stripe_reader")
         self.cur = (s.get("currency") or "EUR").lower()
         if not self.key or not self.reader:
             raise PaymentError("stripe_not_configured")
@@ -109,6 +109,20 @@ class Stripe:
             "metadata[stay]": stay_code})
         self._call("POST", f"/terminal/readers/{self.reader}/process_payment_intent", {"payment_intent": pi["id"]})
         return {"provider_ref": pi["id"], "status": "waiting_card"}
+
+    def sale(self, amount_cents, stay_code):
+        """A normal payment on the reader (the kiosk's reader at self check-out): charged at once, nothing held."""
+        pi = self._call("POST", "/payment_intents", {
+            "amount": amount_cents, "currency": self.cur, "payment_method_types[]": "card_present",
+            "capture_method": "automatic", "description": f"Check-out {stay_code}", "metadata[stay]": stay_code})
+        self._call("POST", f"/terminal/readers/{self.reader}/process_payment_intent", {"payment_intent": pi["id"]})
+        return {"provider_ref": pi["id"], "status": "waiting_card"}
+
+    def cancel_reader(self):
+        try:
+            self._call("POST", f"/terminal/readers/{self.reader}/cancel_action")
+        except PaymentError:
+            pass
 
     def status(self, ref):
         pi = self._call("GET", f"/payment_intents/{ref}")
@@ -166,3 +180,13 @@ def provider(s):
     if (s.get("payment_provider") or "manual") == "stripe":
         return Stripe(s)
     return None
+
+
+def kiosk_reader(s):
+    """The card reader next to the kiosk (Stripe), if the hotel has one and switched it on."""
+    if not s.get("kiosk_pay_reader"):
+        return None
+    reader = s.get("stripe_kiosk_reader") or s.get("stripe_reader")
+    if not (s.get("stripe_secret") and reader):
+        return None
+    return Stripe(s, reader=reader)
