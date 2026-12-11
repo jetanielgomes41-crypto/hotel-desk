@@ -29,7 +29,7 @@ import payments
 import siba
 import emrtd
 
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 
 app = Flask(__name__, template_folder=os.path.join(core.RES_DIR, "templates"), static_folder=None)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=40 * 1024 * 1024,

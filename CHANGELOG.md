@@ -3,9 +3,10 @@
 Each version says how to install it. The UPDATE zip works on a computer that already has the program; the Setup
 file installs or updates.
 
-## V0.2.1
+## V0.2.2
 Main: door codes for every lock brand, kiosk payment, check-out with nobody at the desk
 Install with the UPDATE zip over V0.2.0, or with the Setup. Over V0.1.x use the Setup.
+(V0.2.1 on GitHub is the same version, but its UPDATE zip could not install over V0.2.0. Use V0.2.2.)
 - New Doors screen: every active code on every door (guests, staff, cleaning, master), the locks' battery and connection, and the history of who made or cancelled each code
 - Staff, cleaning and master codes: one code on the doors chosen, with start and end time (cleaning) or no end (staff, master). Master codes only by an administrator
 - Lock brands: TTLock / TTHotel, Nuki, igloohome (codes work with the lock offline), Tuya / Smart Life, and Seam (Salto KS, Yale, Tedee, dormakaba Oracode and others). Each room can use its own brand. None tested on real locks yet
