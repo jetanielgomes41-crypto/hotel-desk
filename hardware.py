@@ -48,6 +48,42 @@ def pcsc_readers():
     return {"available": True, "note": "", "readers": out}
 
 
+def read_card_uid(timeout=15):
+    """Waits for a card on any contactless reader and returns its UID as hex (staff badge, MIFARE card, hotel key
+    card). Passports and new ID cards give a random UID on every read, so they can never be used as a badge."""
+    import time as _t
+    try:
+        from smartcard.System import readers
+    except Exception:
+        raise RuntimeError("pyscard_missing")
+    end = _t.time() + timeout
+    while _t.time() < end:
+        try:
+            rs = readers()
+        except Exception:
+            raise RuntimeError("pcsc_service")
+        if not rs:
+            raise RuntimeError("no_reader")
+        for r in rs:
+            try:
+                c = r.createConnection()
+                c.connect()
+                data, sw1, sw2 = c.transmit([0xFF, 0xCA, 0x00, 0x00, 0x00])     # PC/SC "get data": card UID
+                c.disconnect()
+                if sw1 == 0x90 and data:
+                    return "".join(f"{b:02X}" for b in data)
+            except Exception:
+                continue
+        _t.sleep(0.4)
+    raise RuntimeError("no_card")
+
+
+def badge_hash(uid):
+    """Only a hash of the badge is stored, never the UID itself."""
+    import hashlib
+    return hashlib.sha256(("hotel-desk-badge:" + (uid or "").upper()).encode()).hexdigest()
+
+
 def atr_hint(atr):
     a = (atr or "").upper()
     if re.match(r"3B8[0-9A-F]8001", a):

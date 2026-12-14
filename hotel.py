@@ -29,7 +29,7 @@ import payments
 import siba
 import emrtd
 
-APP_VERSION = "0.2.2"
+APP_VERSION = "0.2.3"
 
 app = Flask(__name__, template_folder=os.path.join(core.RES_DIR, "templates"), static_folder=None)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=40 * 1024 * 1024,
@@ -407,7 +407,8 @@ def users():
                 log(con, "user_added", "user", cur.lastrowid, name)
         return jsonify(ok=True)
     with core.db() as con:
-        return jsonify(users=core.rows(con.execute("SELECT id, name, role, active, created FROM users ORDER BY name")))
+        return jsonify(users=core.rows(con.execute("""SELECT id, name, role, active, created, badge_hash IS NOT NULL AS has_badge
+                                                      FROM users ORDER BY name""")))
 
 
 def _pin_taken(con, pin, uid=0):
@@ -813,7 +814,7 @@ def guest_export(gid):
         gst = core.one(con.execute("SELECT * FROM guests WHERE id=?", (gid,)))
         if not gst:
             abort(404)
-        stays = core.rows(con.execute("SELECT s.* FROM stays s JOIN stay_guests sg ON sg.stay_id=s.id WHERE sg.guest_id=?", (gid,)))
+        stays = core.rows(con.execute("SELECT s.* FROM stays s JOIN stay_guests sg ON sg.stay_id=s.id WHERE sg.guest_id=? AND s.status != 'deleted'", (gid,)))
         for s in stays:
             s["charges"] = core.rows(con.execute("SELECT * FROM charges WHERE stay_id=?", (s["id"],)))
             s["payments"] = core.rows(con.execute("SELECT * FROM payments WHERE stay_id=?", (s["id"],)))
@@ -925,9 +926,13 @@ def stays():
     sql = """SELECT s.*, r.number AS room, g.first_name || ' ' || COALESCE(g.last_name,'') AS guest
              FROM stays s LEFT JOIN rooms r ON r.id=s.room_id LEFT JOIN guests g ON g.id=s.main_guest_id WHERE 1=1"""
     args = []
+    if status == "deleted" and g.user["role"] != "admin":
+        return err("not_allowed", 403)
     if status:
         sql += " AND s.status=?"
         args.append(status)
+    else:
+        sql += " AND s.status != 'deleted'"
     if q:
         sql += " AND (s.code LIKE ? OR g.first_name || ' ' || COALESCE(g.last_name,'') LIKE ? OR r.number=?)"
         args += [f"%{q}%", f"%{q}%", q]
@@ -1868,6 +1873,188 @@ def stay_status(sid):
     return jsonify(ok=True)
 
 
+# ------------------------------------------------------------------ deleting a booking (tests, mistakes)
+# Never silent: a reason is required, a manager approves (logged in as administrator, or by typing his PIN or tapping
+# his card on the reception reader), and the booking first goes to a bin where it can be restored. Only an
+# administrator removes it for good, and the audit log keeps a line (code, dates, amounts, who, why) without guest data.
+
+DELETE_REASONS = ("test", "mistake", "duplicate", "other")
+
+
+class ApprovalFailed(Exception):
+    pass
+_APPROVAL_FAILS = {}            # user id -> [times of wrong manager PINs]
+
+
+def _manager_approval(con, b):
+    """The administrator who approves: the one logged in, or one whose PIN or card is given now. Wrong PINs are
+    logged and, after 5 in 10 minutes, refused for 10 minutes."""
+    if g.user["role"] == "admin":
+        return g.user["name"]
+    ap = b.get("approval") or {}
+    uid = g.user["id"]
+    fails = [t for t in _APPROVAL_FAILS.get(uid, []) if t > time.time() - 600]
+    _APPROVAL_FAILS[uid] = fails
+    if len(fails) >= 5:
+        raise Problem("approval_blocked", 429)
+    if ap.get("badge"):
+        try:
+            h = hardware.badge_hash(hardware.read_card_uid(timeout=15))
+        except RuntimeError as e:
+            raise Problem("badge_" + str(e))
+        m = core.one(con.execute("SELECT name FROM users WHERE badge_hash=? AND role='admin' AND active=1", (h,)))
+        if m:
+            return m["name"] + " (cartão)"
+        how = "badge"
+    else:
+        pin = str(ap.get("pin") or "")
+        for m in core.rows(con.execute("SELECT name, pin_hash FROM users WHERE role='admin' AND active=1")):
+            if pin and core.check_pin(pin, m["pin_hash"]):
+                return m["name"] + " (PIN)"
+        how = "pin"
+    _APPROVAL_FAILS[uid].append(time.time())
+    raise ApprovalFailed(how)
+
+
+def _stay_money(con, sid):
+    paid = con.execute("""SELECT COALESCE(SUM(CASE WHEN kind='refund' THEN -amount_cents ELSE amount_cents END),0) FROM payments
+                          WHERE stay_id=? AND status='done' AND kind IN ('payment','capture','refund')""", (sid,)).fetchone()[0]
+    held = con.execute("SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE stay_id=? AND kind='preauth' AND status='held'",
+                       (sid,)).fetchone()[0]
+    charges = con.execute("SELECT COALESCE(SUM(CAST(ROUND(qty * unit_cents) AS INTEGER)),0) FROM charges WHERE stay_id=? AND voided IS NULL",
+                          (sid,)).fetchone()[0]
+    return {"paid": paid, "held": held, "charges": charges}
+
+
+@app.route("/api/stays/<int:sid>/delete", methods=["GET", "POST"])
+@staff("reception")
+def stay_delete(sid):
+    """GET: what deleting this booking would touch (shown in the warning). POST: moves it to the bin."""
+    b = body() if request.method == "POST" else {}
+    s = core.get_settings()
+    try:
+        return _stay_delete(sid, b, s)
+    except ApprovalFailed as e:
+        with core.db(True) as con:             # outside the refused change, so the attempt stays on record
+            log(con, "delete_approval_failed", "stay", sid, f"by {who()} ({e})")
+        return err("approval_wrong", 403)
+
+
+def _stay_delete(sid, b, s):
+    with core.db(request.method == "POST") as con:
+        st = get_stay(con, sid)
+        info = {"money": _stay_money(con, sid), "status": st["status"],
+                "siba_sent": con.execute("SELECT COUNT(*) FROM siba WHERE stay_id=? AND status='sent'", (sid,)).fetchone()[0],
+                "invoice": st.get("external_invoice") or "", "needs_approval": g.user["role"] != "admin",
+                "hold": bool(st.get("legal_hold"))}
+        if request.method == "GET":
+            return jsonify(info)
+        if st["status"] == "deleted":
+            raise Problem("bad_status")
+        if st.get("legal_hold"):
+            raise Problem("on_legal_hold")
+        kind = b.get("reason_kind")
+        text = str(b.get("reason") or "").strip()[:300]
+        if kind not in DELETE_REASONS or (kind == "other" and len(text) < 5):
+            raise Problem("reason_needed")
+        approver = _manager_approval(con, b)
+        locks.revoke_stay_keys(con, s, sid)
+        con.execute("""UPDATE stays SET deleted_prev=status, status='deleted', deleted_at=?, deleted_by=?, deleted_approved_by=?,
+                       deleted_reason=?, updated=? WHERE id=?""", (core.now(), who(), approver, f"{kind}: {text}".strip(": "),
+                                                                   core.now(), sid))
+        con.execute("UPDATE tasks SET done_at=?, done_by='obsolete' WHERE stay_id=? AND done_at IS NULL AND kind NOT IN ('ota_close','ota_reopen')",
+                    (core.now(), sid))
+        st = get_stay(con, sid)
+        siba.ensure_rows(con, st)
+        ota_sync(con, s, st)
+        if st["room_id"] and info["status"] == "in":
+            con.execute("UPDATE rooms SET hk_status='dirty' WHERE id=?", (st["room_id"],))
+        m = info["money"]
+        log(con, "stay_deleted", "stay", sid, f"{st['code']} {st['arrival']}→{st['departure']} by {who()} approved {approver}; "
+            f"reason {kind}: {text}; charges {m['charges']} paid {m['paid']} held {m['held']}")
+    return jsonify(ok=True, approved_by=approver)
+
+
+@app.route("/api/stays/<int:sid>/restore", methods=["POST"])
+@staff("admin")
+def stay_restore(sid):
+    with core.db(True) as con:
+        st = get_stay(con, sid)
+        if st["status"] != "deleted":
+            raise Problem("bad_status")
+        prev = st.get("deleted_prev") or "booked"
+        if prev in ("booked", "in") and st["room_id"] and room_free(con, st["room_id"], st["arrival"], st["departure"], sid):
+            raise Problem("room_taken")
+        con.execute("""UPDATE stays SET status=?, deleted_prev=NULL, deleted_at=NULL, deleted_by=NULL, deleted_approved_by=NULL,
+                       deleted_reason=NULL, updated=? WHERE id=?""", (prev, core.now(), sid))
+        st = get_stay(con, sid)
+        siba.ensure_rows(con, st)
+        ota_sync(con, core.get_settings(con), st)
+        log(con, "stay_restored", "stay", sid, st["code"])
+    return jsonify(ok=True, status=prev)
+
+
+@app.route("/api/stays/<int:sid>/purge", methods=["POST"])
+@staff("admin")
+def stay_purge(sid):
+    """Removes a deleted booking for good: charges, payments, keys, checklists, requests, tasks, files, SIBA lines, and
+    guests who have no other stay. The audit log keeps one line without personal data."""
+    if str(body().get("confirm") or "").strip().upper() != "APAGAR":
+        raise Problem("confirm_needed")
+    with core.db(True) as con:
+        st = get_stay(con, sid)
+        if st["status"] != "deleted":
+            raise Problem("delete_first")
+        if st.get("legal_hold"):
+            raise Problem("on_legal_hold")
+        m = _stay_money(con, sid)
+        guests = [r[0] for r in con.execute("SELECT guest_id FROM stay_guests WHERE stay_id=?", (sid,))]
+        files = core.rows(con.execute("SELECT * FROM guest_files WHERE stay_id=?", (sid,)))
+        for cl in con.execute("SELECT id FROM checklists WHERE stay_id=?", (sid,)).fetchall():
+            con.execute("DELETE FROM checklist_lines WHERE checklist_id=?", (cl[0],))
+        for t in ("checklists", "charges", "payments", "keys", "requests", "tasks", "siba", "stay_guests", "guest_files"):
+            con.execute(f"DELETE FROM {t} WHERE stay_id=?", (sid,))
+        con.execute("DELETE FROM stays WHERE id=?", (sid,))
+        for gid in guests:
+            if not con.execute("SELECT 1 FROM stay_guests WHERE guest_id=?", (gid,)).fetchone():
+                files += core.rows(con.execute("SELECT * FROM guest_files WHERE guest_id=?", (gid,)))
+                con.execute("DELETE FROM guest_files WHERE guest_id=?", (gid,))
+                con.execute("DELETE FROM siba WHERE guest_id=?", (gid,))
+                con.execute("DELETE FROM guests WHERE id=?", (gid,))
+        log(con, "stay_purged", "stay", sid, f"{st['code']} {st['arrival']}→{st['departure']}; deleted by {st.get('deleted_by')} "
+            f"approved {st.get('deleted_approved_by')}; reason {st.get('deleted_reason')}; charges {m['charges']} paid {m['paid']}")
+    for f in files:
+        try:
+            os.remove(core.file_abs(f["path"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return jsonify(ok=True)
+
+
+@app.route("/api/users/<int:uid>/badge", methods=["POST", "DELETE"])
+@staff("admin")
+def user_badge(uid):
+    """Links a manager's card or badge (any contactless card with a fixed UID) to his user: tap it on the reception reader."""
+    with core.db(True) as con:
+        u = core.one(con.execute("SELECT * FROM users WHERE id=?", (uid,)))
+        if not u:
+            raise Problem("not_found", 404)
+        if request.method == "DELETE":
+            con.execute("UPDATE users SET badge_hash=NULL WHERE id=?", (uid,))
+            log(con, "badge_removed", "user", uid, u["name"])
+            return jsonify(ok=True)
+        try:
+            h = hardware.badge_hash(hardware.read_card_uid(timeout=20))
+        except RuntimeError as e:
+            raise Problem("badge_" + str(e))
+        other = con.execute("SELECT name FROM users WHERE badge_hash=? AND id != ?", (h, uid)).fetchone()
+        if other:
+            raise Problem("badge_taken")
+        con.execute("UPDATE users SET badge_hash=? WHERE id=?", (h, uid))
+        log(con, "badge_linked", "user", uid, u["name"])
+    return jsonify(ok=True)
+
+
 @app.route("/api/stays/<int:sid>/hold", methods=["POST"])
 @staff("admin")
 def stay_hold(sid):
@@ -2006,7 +2193,7 @@ def siba_list():
     with core.db() as con:
         items = core.rows(con.execute("""SELECT si.*, g.first_name, g.last_name, g.nationality, s.code, s.arrival, s.departure
                     FROM siba si JOIN guests g ON g.id=si.guest_id JOIN stays s ON s.id=si.stay_id
-                    WHERE s.status != 'cancelled' AND s.status != 'noshow'
+                    WHERE s.status NOT IN ('cancelled', 'noshow', 'deleted')
                     ORDER BY CASE si.status WHEN 'pending' THEN 0 WHEN 'error' THEN 1 WHEN 'expected' THEN 2 ELSE 3 END,
                     si.deadline LIMIT 500"""))
         for it in items:
@@ -2110,7 +2297,7 @@ def reports():
         one_ = lambda sql, *a: con.execute(sql, a).fetchone()[0] or 0
         rooms_n = one_("SELECT COUNT(*) FROM rooms WHERE active=1 AND out_of_order=0")
         room_nights = q("""SELECT c.day, COUNT(*) AS n, SUM(c.unit_cents) AS rev FROM charges c JOIN stays s ON s.id=c.stay_id
-                           WHERE c.kind='room' AND c.voided IS NULL AND c.day BETWEEN ? AND ? GROUP BY c.day""", frm, to)
+                           WHERE c.kind='room' AND c.voided IS NULL AND s.status != 'deleted' AND c.day BETWEEN ? AND ? GROUP BY c.day""", frm, to)
         nights_sold = sum(r["n"] for r in room_nights)
         room_rev = sum(r["rev"] or 0 for r in room_nights)
         per_day = {r["day"]: r["n"] for r in room_nights}
@@ -2120,18 +2307,18 @@ def reports():
             occupancy_days.append({"day": d.isoformat(), "pct": round(100 * per_day.get(d.isoformat(), 0) / max(1, rooms_n), 1)})
             d += timedelta(days=1)
         by_kind = q("""SELECT kind, SUM(CAST(ROUND(qty * unit_cents) AS INTEGER)) AS total FROM charges
-                       WHERE voided IS NULL AND day BETWEEN ? AND ? GROUP BY kind ORDER BY total DESC""", frm, to)
+                       WHERE voided IS NULL AND day BETWEEN ? AND ? AND stay_id NOT IN (SELECT id FROM stays WHERE status='deleted') GROUP BY kind ORDER BY total DESC""", frm, to)
         total = sum(k["total"] or 0 for k in by_kind)
         tax_total = sum(k["total"] or 0 for k in by_kind if k["kind"] == "tax")
         pay_by_method = q("""SELECT COALESCE(NULLIF(card_brand,''), method) AS method, kind,
                              SUM(CASE WHEN kind='refund' THEN -amount_cents ELSE amount_cents END) AS total, COUNT(*) AS n
                              FROM payments WHERE status='done' AND kind IN ('payment','capture','refund')
-                             AND substr(created,1,10) BETWEEN ? AND ? GROUP BY 1 ORDER BY total DESC""", frm, to)
+                             AND substr(created,1,10) BETWEEN ? AND ? AND stay_id NOT IN (SELECT id FROM stays WHERE status='deleted') GROUP BY 1 ORDER BY total DESC""", frm, to)
         cash_days = q("""SELECT substr(created,1,10) AS day, method, SUM(CASE WHEN kind='refund' THEN -amount_cents ELSE amount_cents END) AS total
                          FROM payments WHERE status='done' AND kind IN ('payment','capture','refund') AND substr(created,1,10) BETWEEN ? AND ?
-                         GROUP BY 1, 2 ORDER BY 1 DESC""", frm, to)
+                         AND stay_id NOT IN (SELECT id FROM stays WHERE status='deleted') GROUP BY 1, 2 ORDER BY 1 DESC""", frm, to)
         stays_ = q("""SELECT s.*, r.number AS room FROM stays s LEFT JOIN rooms r ON r.id=s.room_id
-                      WHERE s.arrival BETWEEN ? AND ?""", frm, to)
+                      WHERE s.arrival BETWEEN ? AND ? AND s.status != 'deleted'""", frm, to)
         arrived = [x for x in stays_ if x["status"] in ("in", "out")]
         cancelled = len([x for x in stays_ if x["status"] == "cancelled"])
         noshow = len([x for x in stays_ if x["status"] == "noshow"])
@@ -2142,13 +2329,13 @@ def reports():
         for x in arrived:
             sources[x["source"] or "direct"] = sources.get(x["source"] or "direct", 0) + 1
         by_room = q("""SELECT r.number AS room, COUNT(*) AS nights, SUM(c.unit_cents) AS rev FROM charges c JOIN stays s ON s.id=c.stay_id
-                       JOIN rooms r ON r.id=s.room_id WHERE c.kind='room' AND c.voided IS NULL AND c.day BETWEEN ? AND ?
+                       JOIN rooms r ON r.id=s.room_id WHERE c.kind='room' AND c.voided IS NULL AND s.status != 'deleted' AND c.day BETWEEN ? AND ?
                        GROUP BY r.id ORDER BY r.number""", frm, to)
         minibar = q("""SELECT description, SUM(qty) AS qty, SUM(CAST(ROUND(qty * unit_cents) AS INTEGER)) AS total
-                       FROM charges WHERE voided IS NULL AND kind='minibar' AND day BETWEEN ? AND ?
+                       FROM charges WHERE voided IS NULL AND kind='minibar' AND day BETWEEN ? AND ? AND stay_id NOT IN (SELECT id FROM stays WHERE status='deleted')
                        GROUP BY catalog_id ORDER BY qty DESC LIMIT 15""", frm, to)
         damages = q("""SELECT c.*, s.code FROM charges c JOIN stays s ON s.id=c.stay_id
-                       WHERE c.kind='damage' AND c.day BETWEEN ? AND ? ORDER BY c.day DESC""", frm, to)
+                       WHERE c.kind='damage' AND s.status != 'deleted' AND c.day BETWEEN ? AND ? ORDER BY c.day DESC""", frm, to)
         nationalities = q("""SELECT g.nationality, COUNT(*) AS n FROM stay_guests sg JOIN guests g ON g.id=sg.guest_id
                              JOIN stays s ON s.id=sg.stay_id WHERE s.arrival BETWEEN ? AND ? AND s.status IN ('in','out')
                              GROUP BY g.nationality ORDER BY n DESC""", frm, to)
@@ -2160,9 +2347,16 @@ def reports():
         ota = [c.lower() for c in (core.get_settings(con).get("ota_channels") or [])]
         commission = 0
         for x in q("""SELECT s.source, s.commission_pct, c.unit_cents, c.qty FROM charges c JOIN stays s ON s.id=c.stay_id
-                      WHERE c.kind='room' AND c.voided IS NULL AND c.day BETWEEN ? AND ?""", frm, to):
+                      WHERE c.kind='room' AND c.voided IS NULL AND s.status != 'deleted' AND c.day BETWEEN ? AND ?""", frm, to):
             pct = x["commission_pct"] if x["commission_pct"] is not None else (default_pct if (x["source"] or "").lower() in ota else 0)
             commission += int(round(core.line_total(x["qty"], x["unit_cents"]) * pct / 100))
+        deleted = q("""SELECT s.id, s.code, s.arrival, s.departure, s.deleted_at, s.deleted_by, s.deleted_approved_by, s.deleted_reason,
+                       s.deleted_prev, (SELECT COALESCE(SUM(CASE WHEN p.kind='refund' THEN -p.amount_cents ELSE p.amount_cents END),0)
+                       FROM payments p WHERE p.stay_id=s.id AND p.status='done' AND p.kind IN ('payment','capture','refund')) AS paid
+                       FROM stays s WHERE s.status='deleted' AND substr(s.deleted_at,1,10) BETWEEN ? AND ? ORDER BY s.deleted_at DESC""",
+                    frm, to)
+        purged = q("""SELECT ts, who, detail FROM audit WHERE action='stay_purged' AND substr(ts,1,10) BETWEEN ? AND ? ORDER BY ts DESC""",
+                   frm, to)
         owed = []
         for x in q("SELECT s.id, s.code, s.status, s.departure FROM stays s WHERE s.status IN ('in','out') AND s.departure >= ?",
                    (date.fromisoformat(frm) - timedelta(days=60)).isoformat()):
@@ -2180,7 +2374,7 @@ def reports():
                     "avg_guests": avg_guests, "avg_lead_days": round(sum(lead) / len(lead), 1) if lead else 0,
                     "sources": sorted(([k, v] for k, v in sources.items()), key=lambda kv: -kv[1]), "by_room": by_room,
                     "minibar": minibar, "damages": damages, "nationalities": nationalities,
-                    "siba_total": len(siba_rows), "siba_late": siba_late, "owed": owed})
+                    "siba_total": len(siba_rows), "siba_late": siba_late, "owed": owed, "deleted": deleted, "purged": purged})
 
 
 @app.route("/api/reports/excel")

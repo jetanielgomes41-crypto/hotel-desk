@@ -3,6 +3,24 @@
 Each version says how to install it. The UPDATE zip works on a computer that already has the program; the Setup
 file installs or updates.
 
+
+## V0.2.3 – Delete bookings with manager approval
+
+Install: UPDATE zip over V0.2.0, V0.2.1 or V0.2.2, or the Setup file.
+
+- Reservas e estadias: "Apagar reserva" for tests and bookings made by mistake. A reason is required (Teste, Criada por
+  engano, Duplicada, Outro with detail). Reception needs a manager: his PIN typed in the dialog or his card tapped on
+  the reception reader. Housekeeping cannot. Administrators delete directly.
+- The dialog warns about money, a SIBA bulletin already sent, an external invoice, and a guest in the hotel.
+- Deleted bookings go to "Apagadas" (administrators only): restore (the room must be free) or remove for good by
+  typing APAGAR. Removing for good also removes guests with no other stay, charges, payments, codes and copies.
+- Deleting cancels the door codes, closes the open tasks, drops unsent SIBA lines and reopens the nights on the
+  platforms (tasks).
+- Every deletion, approval, wrong manager PIN or card, restore and removal is in the log. Five wrong approvals in
+  10 minutes block approvals for 10 minutes. Reports show "Reservas apagadas" with who, approver, reason and money.
+- Deleted bookings are out of the lists, planning, SIBA, guest history and every report figure.
+- Settings > Utilizadores: an administrator can link a card or NFC key fob (only a hash of its number is kept).
+
 ## V0.2.2
 Main: door codes for every lock brand, kiosk payment, check-out with nobody at the desk
 Install with the UPDATE zip over V0.2.0, or with the Setup. Over V0.1.x use the Setup.

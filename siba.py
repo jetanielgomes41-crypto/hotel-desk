@@ -130,7 +130,7 @@ def ensure_rows(con, stay):
     """Every foreign guest of a stay gets a bulletin line as soon as he is on the booking:
     'expected' before check-in (nothing to send yet), 'pending' from check-in, with the legal deadline of
     3 working days after the real entry. Portuguese guests never get one; cancelled stays lose theirs."""
-    if stay.get("status") in ("cancelled", "noshow"):
+    if stay.get("status") in ("cancelled", "noshow", "deleted"):
         con.execute("DELETE FROM siba WHERE stay_id=? AND status IN ('expected','pending')", (stay["id"],))
         return
     entered = (stay.get("checked_in_at") or "")[:10]

@@ -205,7 +205,7 @@ tr.faintrow td { color: var(--glacier); }
 .taskrow:last-child { border-bottom: 0; }
 .taskrow .w { flex: 1 1 auto; min-width: 0; white-space: normal; }
 .taskrow .pill, .taskrow button { flex: 0 0 auto; }
-.warnbox { border-color: #FF0000; color: #fff; }
+.warnbox { border: 1px solid #FF0000; border-radius: 10px; padding: 10px 12px; margin: 8px 0; color: #fff; }
 button.danger { background: #FF0000; border-color: #FF0000; color: #fff; }
 details.card { margin-top: 10px; }
 details.card > summary { cursor: pointer; padding: 2px 0; }
@@ -215,3 +215,4 @@ body.kiosk .kbig.kpay button { min-height: 110px; font-size: 1.6rem; white-space
 .kline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: baseline; padding: 3px 0; }
 .kline > span:first-child { white-space: normal; overflow-wrap: break-word; }
 .kline > span:last-child { white-space: nowrap; text-align: right; }
+button.ghost.danger { background: transparent; color: #FF0000; border-color: #FF0000; }

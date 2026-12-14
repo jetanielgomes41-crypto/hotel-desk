@@ -133,6 +133,8 @@ MIGRATIONS = [
     ("keys", "kind", "TEXT NOT NULL DEFAULT 'guest'"), ("keys", "label", "TEXT"), ("keys", "grp", "TEXT"),
     ("keys", "by_user", "TEXT"), ("keys", "user_id", "INTEGER"),
     ("rooms", "lock_provider", "TEXT"), ("rooms", "lock_state", "TEXT"), ("rooms", "lock_checked", "TEXT"),
+    ("stays", "deleted_prev", "TEXT"), ("stays", "deleted_at", "TEXT"), ("stays", "deleted_by", "TEXT"),
+    ("stays", "deleted_approved_by", "TEXT"), ("stays", "deleted_reason", "TEXT"), ("users", "badge_hash", "TEXT"),
     ("stays", "ext_ref", "TEXT"), ("stays", "commission_pct", "REAL"), ("stays", "ota_prepaid", "INTEGER NOT NULL DEFAULT 0"),
 ]
 

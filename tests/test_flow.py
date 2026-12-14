@@ -630,10 +630,68 @@ def locks_issue(con, s, st, room):
     return locks.issue_key(con, s, st, room)
 
 
+def test_delete_booking_needs_manager(desk, monkeypatch):
+    """Reception can delete a booking only with a manager's PIN or card; it goes to a bin, the admin restores or purges."""
+    post(desk, "/api/users", {"name": "Rui", "role": "reception", "pin": "8642"})
+    staff = hotel.app.test_client()
+    env = {"REMOTE_ADDR": "192.168.1.72"}
+    code = post(desk, "/api/devices", {"kind": "staff_phone", "name": "Rui phone"}).json["code"]
+    staff.post("/api/pair", json={"code": code}, headers=H, environ_base=env)
+    staff.post("/api/login", json={"pin": "8642"}, headers=H, environ_base=env)
+    sp = lambda url, b=None: staff.post(url, json=b or {}, headers=H, environ_base=env)
+    a, d = (TODAY + timedelta(days=60)).isoformat(), (TODAY + timedelta(days=62)).isoformat()
+    sid = post(desk, "/api/stays", {"arrival": a, "departure": d, "room_id": room_id(desk, "103"), "source": "booking.com",
+                                    "guest": {"first_name": "Teste", "last_name": "Apagar", "email": "t@x.pt"}}).json["id"]
+    info = staff.get(f"/api/stays/{sid}/delete", environ_base=env).json
+    assert info["needs_approval"] is True and info["money"]["paid"] == 0
+    assert sp(f"/api/stays/{sid}/delete", {"reason_kind": "other", "reason": ""}).json["error"] == "reason_needed"
+    r = sp(f"/api/stays/{sid}/delete", {"reason_kind": "test"})
+    assert r.status_code == 403 and r.json["error"] == "approval_wrong"
+    assert sp(f"/api/stays/{sid}/delete", {"reason_kind": "test", "approval": {"pin": "8642"}}).status_code == 403   # own PIN is not a manager's
+    r = sp(f"/api/stays/{sid}/delete", {"reason_kind": "test", "approval": {"pin": "2468"}})
+    assert r.status_code == 200 and r.json["approved_by"].startswith("Jett"), r.json
+    assert sid not in [x["id"] for x in desk.get("/api/stays").json["stays"]]
+    assert staff.get("/api/stays?status=deleted", environ_base=env).status_code == 403
+    binned = desk.get("/api/stays?status=deleted").json["stays"]
+    assert any(x["id"] == sid and x["deleted_by"] == "Rui" for x in binned)
+    with core.db() as con:
+        assert con.execute("SELECT 1 FROM audit WHERE action='delete_approval_failed'").fetchone()
+        assert con.execute("SELECT 1 FROM audit WHERE action='stay_deleted' AND entity_id=?", (sid,)).fetchone()
+    # admin restores, then deletes and purges for good
+    assert post(desk, f"/api/stays/{sid}/restore").json["status"] == "booked"
+    assert post(desk, f"/api/stays/{sid}/delete", {"reason_kind": "mistake"}).status_code == 200      # admin: no approval needed
+    assert post(desk, f"/api/stays/{sid}/purge", {"confirm": "x"}).json["error"] == "confirm_needed"
+    assert sp(f"/api/stays/{sid}/purge", {"confirm": "APAGAR"}).status_code == 403
+    assert post(desk, f"/api/stays/{sid}/purge", {"confirm": "APAGAR"}).status_code == 200
+    with core.db() as con:
+        assert not con.execute("SELECT 1 FROM stays WHERE id=?", (sid,)).fetchone()
+        assert not con.execute("SELECT 1 FROM guests WHERE last_name='Apagar'").fetchone()
+        assert con.execute("SELECT 1 FROM audit WHERE action='stay_purged'").fetchone()
+    # manager card: the UID read on the reader must match the admin's linked card
+    import hardware
+    monkeypatch.setattr(hardware, "read_card_uid", lambda timeout=15: "04A1B2C3D4")
+    me = desk.get("/api/session").json["user"]
+    assert post(desk, f"/api/users/{me['id']}/badge").status_code == 200
+    sid2 = post(desk, "/api/stays", {"arrival": a, "departure": d, "room_id": room_id(desk, "102"),
+                                     "guest": {"first_name": "Teste", "last_name": "Cartao"}}).json["id"]
+    r = sp(f"/api/stays/{sid2}/delete", {"reason_kind": "duplicate", "approval": {"badge": True}})
+    assert r.status_code == 200 and "cartão" in r.json["approved_by"]
+    monkeypatch.setattr(hardware, "read_card_uid", lambda timeout=15: "0499999999")
+    sid3 = post(desk, "/api/stays", {"arrival": a, "departure": d, "guest": {"first_name": "X", "last_name": "Y"}}).json["id"]
+    assert sp(f"/api/stays/{sid3}/delete", {"reason_kind": "test", "approval": {"badge": True}}).status_code == 403
+    # five wrong approvals in 10 minutes: blocked
+    hotel._APPROVAL_FAILS.clear()
+    for _ in range(5):
+        sp(f"/api/stays/{sid3}/delete", {"reason_kind": "test", "approval": {"pin": "0000"}})
+    assert sp(f"/api/stays/{sid3}/delete", {"reason_kind": "test", "approval": {"pin": "2468"}}).status_code == 429
+    hotel._APPROVAL_FAILS.clear()
+
+
 def test_restore_backup(desk, tmp_path):
     import io, os, zipfile
     post(desk, "/api/settings", {"backup_dir": str(tmp_path)})
     zpath = post(desk, "/api/backup").json["path"]
+    binned = len(desk.get("/api/stays?status=deleted").json["stays"])
     before = len(desk.get("/api/stays").json["stays"])
     # not a backup: refused, nothing prepared
     bad = io.BytesIO()
@@ -647,7 +705,7 @@ def test_restore_backup(desk, tmp_path):
     # a real backup: checked, applied at the next start, old data kept aside
     with open(zpath, "rb") as f:
         r = desk.post("/api/restore", headers=H, data={"file": (io.BytesIO(f.read()), "b.zip")})
-    assert r.status_code == 200 and r.json["stays"] == before, r.json
+    assert r.status_code == 200 and r.json["stays"] == before + binned, r.json
     post(desk, "/api/stays", {"arrival": TODAY.isoformat(), "departure": (TODAY + timedelta(days=1)).isoformat(),
                               "guest": {"first_name": "After", "last_name": "Backup"}})
     assert len(desk.get("/api/stays").json["stays"]) == before + 1

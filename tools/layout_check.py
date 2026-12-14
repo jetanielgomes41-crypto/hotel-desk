@@ -36,6 +36,7 @@ SIZES_ALL = {  # name: (width, height, kind)
     "phone-small-360x640": (360, 640, "phone"),
     "kiosk-portrait-1080x1920": (1080, 1920, "touch"),
 }
+DELETED = 0
 SIZES = {k: v for k, v in SIZES_ALL.items() if not os.environ.get("HD_SIZES") or k in os.environ["HD_SIZES"].split(",")}
 
 CHECK_JS = r"""
@@ -171,6 +172,11 @@ def seed(base):
     post(base, "/api/doors/access", {"kind": "cleaning", "label": "Limpeza manhã (empresa externa)", "all_rooms": True,
                                      "valid_to": (date.today() + timedelta(days=30)).isoformat() + "T18:00"}, ck)
     post(base, "/api/doors/access", {"kind": "staff", "label": "Rui Manutenção", "rooms": [rooms["101"], rooms["102"]]}, ck)
+    dl = post(base, "/api/stays", {"arrival": (date.today() + timedelta(days=40)).isoformat(), "departure": (date.today() + timedelta(days=42)).isoformat(),
+                                   "room_id": rooms["203"], "guest": {"first_name": "Teste", "last_name": "Formação Receção"}}, ck)[0]["id"]
+    post(base, f"/api/stays/{dl}/delete", {"reason_kind": "other", "reason": "Reserva de teste feita na formação da equipa"}, ck)
+    global DELETED
+    DELETED = dl
     return s1
 
 
@@ -243,6 +249,30 @@ async def run(shots):
                     await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); openStay({sid}, '{tab}')")
                     await pg.wait_for_selector("#s_body")
                     await check(f"stay-{tab}")
+                # deleting a booking: the dialog as reception sees it (manager approval), the bin, a deleted booking, removal
+                await pg.evaluate(f"""document.querySelectorAll('.modal-bg').forEach(m => m.remove());
+                    window._api = api; api = async (u, x) => {{ const r = await window._api(u, x);
+                      if (u.endsWith('/delete') && !x) Object.assign(r, {{needs_approval: true, money: {{charges: 28500, paid: 9500, held: 30000}}, siba_sent: 1, invoice: 'FT 2026/148', status: 'in'}});
+                      return r; }};
+                    openStay({sid}, 'guests').then(() => document.getElementById('s_del').click())""")
+                await pg.wait_for_selector("#dl_go")
+                await pg.evaluate("() => { api = window._api; }")
+                await check("delete-booking")
+                await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove()); ST.view = 'stays'; shell()")
+                await pg.wait_for_selector("#qs")
+                await pg.select_option("#qs", "deleted")
+                await pg.wait_for_timeout(400)
+                await check("stays-deleted")
+                await pg.evaluate(f"openStay({DELETED}, 'guests')")
+                await pg.wait_for_selector("#s_purge")
+                await check("stay-deleted")
+                await pg.click("#s_purge")
+                await check("purge-booking")
+                await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove()); ST.view = 'settings'; SET_TAB = 'users'; shell()")
+                await pg.wait_for_selector("[data-u]")
+                await pg.click("[data-u]")
+                await pg.wait_for_selector("#uf_go")
+                await check("user-form-card")
                 await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); checklistForm({sid}, 'checkout')")
                 await check("checklist-form")
                 await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove()); bookingForm()")

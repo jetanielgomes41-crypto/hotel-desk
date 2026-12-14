@@ -39,7 +39,7 @@ function countryOptions(sel) {
   const opt = x => `<option value="${x[0]}" ${x[0] === sel ? "selected" : ""}>${esc(x[col])}</option>`;
   return `<option value="">—</option>` + top.map(opt).join("") + `<option disabled>──────────</option>` + rest.map(opt).join("");
 }
-const statusPill = s => `<span class="pill ${{ in: "solid", booked: "", out: "ok", cancelled: "", noshow: "warn" }[s] || ""}">${esc({ in: T("inhouse"), booked: T("arrival"), out: T("checkout"), cancelled: T("cancel_booking"), noshow: T("no_show") }[s] || s)}</span>`;
+const statusPill = s => `<span class="pill ${{ in: "solid", booked: "", out: "ok", cancelled: "", noshow: "warn", deleted: "red" }[s] || ""}">${esc({ in: T("inhouse"), booked: T("arrival"), out: T("checkout"), cancelled: T("cancel_booking"), noshow: T("no_show"), deleted: T("deleted") }[s] || s)}</span>`;
 
 // ------------------------------------------------------------------ start, setup, login
 async function start() {
@@ -262,11 +262,11 @@ async function viewStays() {
   $("main").innerHTML = `<div class="row between"><h1>${T("stays")}</h1><button class="primary" id="nb">${T("new_booking")}</button></div>
     <div class="row" style="margin:12px 0"><input id="q" placeholder="${T("search")}: nome, código, quarto" style="max-width:340px">
       <select id="qs" style="max-width:200px"><option value="">—</option><option value="booked">${T("arrival")}</option><option value="in">${T("inhouse")}</option>
-      <option value="out">${T("checkout")}</option><option value="cancelled">${T("cancel_booking")}</option></select></div><div id="list"></div>`;
+      <option value="out">${T("checkout")}</option><option value="cancelled">${T("cancel_booking")}</option>${can("admin") ? `<option value="deleted">${T("deleted_bin")}</option>` : ""}</select></div><div id="list"></div>`;
   $("nb").onclick = () => bookingForm();
   let t = null;
   const load = async () => { const r = await api(`/api/stays?q=${encodeURIComponent($("q").value)}&status=${$("qs").value}`).catch(fail);
-    if (!r) return; $("list").innerHTML = stayTable(r.stays);
+    if (!r) return; $("list").innerHTML = ($("qs").value === "deleted" ? `<p class="muted">${T("bin_help")}</p>` : "") + stayTable(r.stays);
     document.querySelectorAll("tr[data-sid]").forEach(tr => tr.onclick = () => openStay(Number(tr.dataset.sid))); };
   $("q").addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 250); });
   $("q").addEventListener("scanned", load);
@@ -331,7 +331,10 @@ async function openStay(id, tab) {
       <button id="s_pr">${T("print_folio")}</button><button id="s_csv">${T("export_csv")}</button>
       ${st.status === "booked" ? `<button class="ghost" id="s_cx">${T("cancel_booking")}</button><button class="ghost" id="s_ns">${T("no_show")}</button>` : ""}
       ${["cancelled", "noshow"].includes(st.status) ? `<button id="s_re">${T("reopen")}</button>` : ""}
+      ${st.status !== "deleted" && can("reception") ? `<button class="ghost danger" id="s_del">${T("delete_booking")}</button>` : ""}
+      ${st.status === "deleted" && can("admin") ? `<button id="s_rst">${T("restore_booking")}</button><button class="danger" id="s_purge">${T("purge")}</button>` : ""}
     </div>
+    ${st.status === "deleted" ? `<div class="warnbox">${T("deleted_info").replace("{w}", esc(st.deleted_by || "")).replace("{a}", esc(st.deleted_approved_by || "")).replace("{d}", esc((st.deleted_at || "").replace("T", " ").slice(0, 16))).replace("{r}", esc(T("delr_" + (st.deleted_reason || "").split(":")[0]) + ((st.deleted_reason || "").includes(":") ? " · " + st.deleted_reason.split(":").slice(1).join(":").trim() : "")))}</div>` : ""}
     <div class="tabs">${["guests", "charges", "payments", "checklist", "keys", "data"].map(t => `<button data-t="${t}" class="${STAY_TAB === t ? "on" : ""}">${T(t === "data" ? "data" : t)}</button>`).join("")}</div>
     <div id="s_body"></div>`, true);
   bg.classList.add("stay");
@@ -357,10 +360,45 @@ async function openStay(id, tab) {
         bg.remove(); const fresh = (await api(`/api/stays/${st.id}`)).stay; await openStay(st.id); checkoutFlow(fresh); } catch (e) { fail(e); } };
   });
   on("s_show", () => showToGuest(st));
+  on("s_del", () => deleteBooking(st, bg));
+  on("s_rst", async () => { try { await api(`/api/stays/${st.id}/restore`, { body: {} }); toast("✓"); reload(); } catch (e) { fail(e); } });
+  on("s_purge", () => purgeBooking(st, bg));
   const setStatus = s => async () => { if (!confirm(T(s === "cancelled" ? "cancel_booking" : s === "noshow" ? "no_show" : "reopen") + "?")) return;
     try { await api(`/api/stays/${st.id}/status`, { body: { status: s } }); reload(); } catch (e) { fail(e); } };
   on("s_cx", setStatus("cancelled")); on("s_ns", setStatus("noshow")); on("s_re", setStatus("booked"));
   ({ guests: tabGuests, charges: tabCharges, payments: tabPayments, checklist: tabChecklist, keys: tabKeys, data: tabData }[STAY_TAB] || tabGuests)(st, reload);
+}
+
+async function deleteBooking(st, stayBg) {
+  let info;
+  try { info = await api(`/api/stays/${st.id}/delete`); } catch (e) { return fail(e); }
+  const m = info.money;
+  const money = [m.charges ? `${T("charges")}: ${eur(m.charges)}` : "", m.paid ? `${T("payments")}: ${eur(m.paid)}` : "", m.held ? `${T("preauth")}: ${eur(m.held)}` : ""].filter(Boolean);
+  const bg = modal(`<div class="row between"><h2>${T("delete_booking")} ${esc(st.code)}</h2><button class="ghost" data-close>✕</button></div>
+    <div class="warnbox">${T("delete_warning")}</div>
+    ${money.length ? `<p class="red">${T("delete_money")}: ${money.join(" · ")}</p>` : ""}
+    ${info.siba_sent ? `<p class="red">${T("delete_siba_sent")}</p>` : ""}
+    ${info.invoice ? `<p class="red">${T("delete_invoice").replace("{n}", esc(info.invoice))}</p>` : ""}
+    ${info.status === "in" ? `<p class="red">${T("delete_inhouse")}</p>` : ""}
+    <label>${T("reason")}</label><select id="dl_k">${["test", "mistake", "duplicate", "other"].map(k => `<option value="${k}">${T("delr_" + k)}</option>`).join("")}</select>
+    <label>${T("delete_detail")}</label><input id="dl_t" maxlength="300">
+    ${info.needs_approval ? `<h3>${T("manager_approval")}</h3><p class="muted">${T("manager_approval_help")}</p>
+      <div class="row"><input id="dl_pin" type="password" inputmode="numeric" autocomplete="off" placeholder="${T("manager_pin")}" style="max-width:220px">
+      <button id="dl_card">${T("manager_card")}</button></div><div id="dl_msg" class="muted"></div>` : ""}
+    <div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="danger" id="dl_go">${T("delete_booking")}</button></div>`);
+  const send = async approval => {
+    try { await api(`/api/stays/${st.id}/delete`, { body: { reason_kind: $("dl_k").value, reason: $("dl_t").value, approval } });
+      bg.remove(); stayBg.remove(); toast(T("deleted_ok")); if (["stays", "planning", "today"].includes(ST.view)) shell(); } catch (e) { fail(e); }
+  };
+  $("dl_go").onclick = () => send(info.needs_approval ? { pin: $("dl_pin").value } : {});
+  if ($("dl_card")) $("dl_card").onclick = () => { $("dl_msg").textContent = T("tap_card_now"); send({ badge: true }).finally(() => { if ($("dl_msg")) $("dl_msg").textContent = ""; }); };
+}
+
+function purgeBooking(st, stayBg) {
+  const bg = modal(`<h2>${T("purge")} ${esc(st.code)}</h2><div class="warnbox">${T("purge_warning")}</div>
+    <label>${T("purge_type")}</label><input id="pg_c" autocomplete="off">
+    <div class="row end" style="margin-top:12px"><button data-close class="ghost">${T("cancel")}</button><button class="danger" id="pg_go">${T("purge")}</button></div>`);
+  $("pg_go").onclick = async () => { try { await api(`/api/stays/${st.id}/purge`, { body: { confirm: $("pg_c").value } }); bg.remove(); stayBg.remove(); toast("✓"); if (ST.view === "stays") shell(); } catch (e) { fail(e); } };
 }
 
 function tabGuests(st, reload) {
@@ -1004,7 +1042,11 @@ async function viewReports() {
       </div>
       <div class="card" style="margin-top:12px"><h3 style="margin-top:0">${T("cash_days")}</h3><p class="faint" style="font-size:.8rem">${T("h_cash")}</p>
         <table><tr><th>Data</th><th>${T("method")}</th><th class="n">Total</th></tr>${r.cash_days.map(c => `<tr><td>${fmtDate(c.day)}</td><td>${esc(T("m_" + c.method))}</td><td class="n">${eur(c.total)}</td></tr>`).join("") || `<tr><td colspan="3" class="empty">—</td></tr>`}</table></div>
-      <div class="card" style="margin-top:12px"><h3 style="margin-top:0">${T("damage")}</h3><table>${r.damages.map(k => `<tr class="${k.voided ? "void" : ""}"><td>${fmtDate(k.day)}</td><td>${esc(k.code)}</td><td class="w">${esc(k.description)}</td><td class="n">${eur(Math.round(k.qty * k.unit_cents))}</td></tr>`).join("") || `<tr><td class="empty">—</td></tr>`}</table></div>`;
+      <div class="card" style="margin-top:12px"><h3 style="margin-top:0">${T("damage")}</h3><table>${r.damages.map(k => `<tr class="${k.voided ? "void" : ""}"><td>${fmtDate(k.day)}</td><td>${esc(k.code)}</td><td class="w">${esc(k.description)}</td><td class="n">${eur(Math.round(k.qty * k.unit_cents))}</td></tr>`).join("") || `<tr><td class="empty">—</td></tr>`}</table></div>
+      <div class="card" style="margin-top:12px"><h3 style="margin-top:0">${T("rep_deleted")}</h3>${(r.deleted || []).length ? `<table><tr><th>${T("date")}</th><th></th><th>${T("deleted_by")}</th><th>${T("approved_by")}</th><th>${T("reason")}</th><th class="n">${T("payments")}</th></tr>
+        ${r.deleted.map(x => `<tr class="click" data-s="${x.id}"><td>${esc((x.deleted_at || "").replace("T", " ").slice(0, 16))}</td><td>${esc(x.code)}</td><td>${esc(x.deleted_by || "")}</td><td>${esc(x.deleted_approved_by || "")}</td>
+        <td class="w">${esc(T("delr_" + (x.deleted_reason || "").split(":")[0]))} ${esc((x.deleted_reason || "").split(":").slice(1).join(":"))}</td><td class="n ${x.paid ? "red" : ""}">${x.paid ? eur(x.paid) : ""}</td></tr>`).join("")}</table>` : `<div class="empty">—</div>`}
+        ${(r.purged || []).length ? `<h3>${T("rep_purged")}</h3><table>${r.purged.map(x => `<tr><td>${esc((x.ts || "").replace("T", " ").slice(0, 16))}</td><td>${esc(x.who)}</td><td class="w muted">${esc(x.detail)}</td></tr>`).join("")}</table>` : ""}</div>`;
     document.querySelectorAll("#rp [data-s]").forEach(tr => tr.onclick = () => openStay(Number(tr.dataset.s), "payments"));
   };
   $("rp_p").onchange = setP; $("rp_go").onclick = load;
@@ -1109,14 +1151,19 @@ function roomForm(x) {
 }
 async function setUsers() {
   const r = await api("/api/users");
-  $("sb").innerHTML = `<table><tr><th>Nome</th><th>${T("role")}</th><th></th></tr>${r.users.map(u => `<tr class="click ${u.active ? "" : "void"}" data-u="${u.id}"><td>${esc(u.name)}</td><td>${T(u.role)}</td><td></td></tr>`).join("")}</table>
+  $("sb").innerHTML = `<table><tr><th>Nome</th><th>${T("role")}</th><th></th></tr>${r.users.map(u => `<tr class="click ${u.active ? "" : "void"}" data-u="${u.id}"><td>${esc(u.name)}</td><td>${T(u.role)}</td><td>${u.has_badge ? `<span class="pill ok">${T("card_linked")}</span>` : ""}</td></tr>`).join("")}</table>
     <button id="u_new">${T("add")}</button>`;
   const form = u => { const bg = modal(`<h2>${T("users")}</h2><label>Nome</label><input id="uf_n" value="${esc(u.name || "")}">
       <label>${T("role")}</label><select id="uf_r">${["reception", "housekeeping", "admin"].map(x => `<option value="${x}" ${u.role === x ? "selected" : ""}>${T(x)}</option>`).join("")}</select>
       <label>PIN ${u.id ? "(vazio = manter)" : ""}</label><input id="uf_p" type="password" inputmode="numeric">
       ${u.id ? `<label class="inline"><input type="checkbox" id="uf_a" ${u.active ? "checked" : ""}> Ativo</label>` : ""}
+      ${u.id && u.role === "admin" ? `<h3>${T("manager_card")}</h3><p class="muted">${T("card_link_help")}</p><div class="row"><button id="uf_card">${u.has_badge ? T("card_replace") : T("card_link")}</button>
+        ${u.has_badge ? `<button class="ghost" id="uf_uncard">${T("remove")}</button>` : ""}<span class="muted" id="uf_cmsg"></span></div>` : ""}
       <div class="row end"><button data-close class="ghost">${T("cancel")}</button><button class="primary" id="uf_go">${T("save")}</button></div>`);
-    $("uf_go").onclick = async () => { try { await api("/api/users", { body: { id: u.id, name: $("uf_n").value, role: $("uf_r").value, pin: $("uf_p").value, active: $("uf_a") ? $("uf_a").checked : true } }); bg.remove(); setUsers(); } catch (e) { fail(e); } }; };
+    $("uf_go").onclick = async () => { try { await api("/api/users", { body: { id: u.id, name: $("uf_n").value, role: $("uf_r").value, pin: $("uf_p").value, active: $("uf_a") ? $("uf_a").checked : true } }); bg.remove(); setUsers(); } catch (e) { fail(e); } };
+    if ($("uf_card")) $("uf_card").onclick = async () => { $("uf_cmsg").textContent = T("tap_card_now");
+      try { await api(`/api/users/${u.id}/badge`, { body: {} }); toast(T("card_linked")); bg.remove(); setUsers(); } catch (e) { $("uf_cmsg").textContent = ""; fail(e); } };
+    if ($("uf_uncard")) $("uf_uncard").onclick = async () => { try { await api(`/api/users/${u.id}/badge`, { method: "DELETE" }); bg.remove(); setUsers(); } catch (e) { fail(e); } }; };
   $("u_new").onclick = () => form({});
   document.querySelectorAll("[data-u]").forEach(tr => tr.onclick = () => form(r.users.find(u => u.id === Number(tr.dataset.u))));
 }
