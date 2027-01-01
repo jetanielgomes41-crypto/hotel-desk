@@ -50,7 +50,7 @@ CHECK_JS = r"""
   // 1. whole page wider than the window
   if (document.documentElement.scrollWidth > W + 1) out.push(`page wider than window: ${document.documentElement.scrollWidth} > ${W}`);
   // 2. one-line things that wrap or are cut
-  const oneLine = [...document.querySelectorAll("button, .btn, .pill, .tabs button, label.btn, th, .side button")].filter(vis);
+  const oneLine = [...document.querySelectorAll("button, .btn, .pill, .tabs button, label.btn, th, .side button, .hdmenu .mi")].filter(vis);
   for (const el of oneLine) {
     if (el.closest(".kbig")) continue;                 // the two big kiosk buttons may take two lines by design
     // count the lines of each piece of text (only text, not the inner boxes)
@@ -88,14 +88,14 @@ CHECK_JS = r"""
     if (/^[a-z]+(_[a-z0-9]+)+$/.test(t) && vis(n.parentElement) && !n.parentElement.closest("textarea, pre, code")) out.push(`untranslated: "${t}"`);
   }
   // 3. sticks out of the window on the right (fixed side menus excluded)
-  for (const el of document.querySelectorAll(".card, .room, button, input, select, textarea, table, .modal, h1, h2, .row, .grid")) {
+  for (const el of document.querySelectorAll(".card, .room, button, input, select, textarea, table, .modal, h1, h2, .row, .grid, .hdmenu")) {
     if (!vis(el)) continue;
     const r = el.getBoundingClientRect();
     const sc = el.closest(".modal, .main, .tablewrap");
     if (r.right > W + 1 && !(sc && sc.scrollWidth > sc.clientWidth)) out.push(`outside window: ${name(el)} right=${Math.round(r.right)} > ${W}`);
   }
   // 4. sticks out of its own box
-  for (const box of document.querySelectorAll(".card, .room, .modal, .side")) {
+  for (const box of document.querySelectorAll(".card, .room, .modal, .side, .hdmenu")) {
     if (!vis(box)) continue;
     const b = box.getBoundingClientRect();
     for (const el of box.querySelectorAll("button, input, select, textarea, .pill, .stat, .code")) {
@@ -236,7 +236,8 @@ async def run(shots):
                 await pg.wait_for_timeout(400)
                 await check("code-form")
                 await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove())")
-                for tab in ["hotel", "rooms", "users", "devices", "locks", "payments_set", "reception_mail", "siba", "data", "hardware", "program"]:
+                for tab in ["hotel", "taxes", "terms", "rooms", "users", "devices", "kiosk", "payments_set", "locks", "reception", "email", "platforms", "siba",
+                            "hardware", "data", "audit", "program"]:
                     await pg.evaluate(f"ST.view = 'settings'; SET_TAB = '{tab}'; shell()")
                     await pg.wait_for_timeout(350)
                     await check(f"settings-{tab}")
@@ -254,7 +255,7 @@ async def run(shots):
                     window._api = api; api = async (u, x) => {{ const r = await window._api(u, x);
                       if (u.endsWith('/delete') && !x) Object.assign(r, {{needs_approval: true, money: {{charges: 28500, paid: 9500, held: 30000}}, siba_sent: 1, invoice: 'FT 2026/148', status: 'in'}});
                       return r; }};
-                    openStay({sid}, 'guests').then(() => document.getElementById('s_del').click())""")
+                    openStay({sid}, 'guests').then(() => {{ document.getElementById('s_more').click(); document.querySelector('.hdmenu .mi.danger').click(); }})""")
                 await pg.wait_for_selector("#dl_go")
                 await pg.evaluate("() => { api = window._api; }")
                 await check("delete-booking")
@@ -264,9 +265,10 @@ async def run(shots):
                 await pg.wait_for_timeout(400)
                 await check("stays-deleted")
                 await pg.evaluate(f"openStay({DELETED}, 'guests')")
-                await pg.wait_for_selector("#s_purge")
+                await pg.wait_for_selector("#s_rst")
                 await check("stay-deleted")
-                await pg.click("#s_purge")
+                await pg.click("#s_more")
+                await pg.click(".hdmenu .mi.danger")
                 await check("purge-booking")
                 await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove()); ST.view = 'settings'; SET_TAB = 'users'; shell()")
                 await pg.wait_for_selector("[data-u]")
@@ -292,9 +294,35 @@ async def run(shots):
                 await pg.click("#pp_hold")
                 await check("guarantee-form")
                 await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); openStay({sid}, 'guests')")
-                await pg.wait_for_selector("#s_early")
-                await pg.click("#s_early")
+                await pg.wait_for_selector("#s_more")
+                await pg.click("#s_more")
+                await check("stay-menu")
+                await pg.evaluate("[...document.querySelectorAll('.hdmenu .mi')].find(m => m.textContent === T('early_departure')).click()")
                 await check("early-departure")
+                # right click menus: a room, a booking bar on the planning board, the price list and SIBA More buttons, report sections
+                await pg.evaluate("document.querySelectorAll('.modal-bg').forEach(m => m.remove()); ST.view = 'rooms'; shell()")
+                await pg.wait_for_selector(".room.in")
+                await pg.click(".room.in", button="right")
+                await pg.evaluate("document.querySelector('.hdmenu .mi.sub').click()")
+                await check("rooms-menu")
+                await pg.evaluate("menuClose(); ST.view = 'planning'; shell()")
+                await pg.wait_for_selector(".pb[data-s]")
+                await pg.click(".pb[data-s]", button="right")
+                await check("planning-menu")
+                for v, b in (("catalog", "#ct_more"), ("siba", "#sb_more")):
+                    await pg.evaluate(f"menuClose(); ST.view = '{v}'; shell()")
+                    await pg.wait_for_selector(b)
+                    await pg.click(b)
+                    await check(f"{v}-menu")
+                await pg.evaluate("menuClose(); ST.view = 'stays'; STAYS_VIEW = 'inhouse'; shell()")
+                await pg.wait_for_timeout(400)
+                await check("stays-inhouse")
+                await pg.evaluate("STAYS_VIEW = ''")
+                for t in ["revenue", "guests", "money", "duties", "damage", "deleted"]:
+                    await pg.evaluate(f"ST.view = 'reports'; REP_TAB = '{t}'; shell()")
+                    await pg.wait_for_timeout(500)
+                    await check(f"reports-{t}")
+                await pg.evaluate("REP_TAB = 'overview'")
                 await pg.evaluate(f"document.querySelectorAll('.modal-bg').forEach(m => m.remove()); printUrl('/print/folio/{sid}')")
                 await pg.wait_for_timeout(600)
                 await check("print-preview")

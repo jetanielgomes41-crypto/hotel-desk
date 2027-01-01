@@ -13,7 +13,6 @@ How each kind of device reaches the program:
   shows them all the same way, as screens with a size; the cable type cannot be read and does not matter).
 """
 import io
-import os
 import re
 import sys
 

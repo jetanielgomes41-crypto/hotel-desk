@@ -4,6 +4,35 @@ Each version says how to install it. The UPDATE zip works on a computer that alr
 file installs or updates.
 
 
+
+## V0.3.0 – Menus and tidy pages, as in Production Studio
+
+Install: UPDATE zip over V0.2.0 to V0.2.3, or the Setup file.
+
+Menus
+- One menu system everywhere: a "Mais" button, a right click, or press and hold on a touch screen. Submenus open in place. Escape closes the menu, or else the top window.
+- Booking window: the main action stays visible (Check-in or Check-out, Editar, Nova chave). Room move, early departure, show to guest, print, export, cancel, no-show and delete are in "Mais". A right click on the booking's header opens the same menu.
+- Every list row: a right click shows that row's own buttons (Open, Done, Revoke, Remove...).
+- Rooms: right click a room for housekeeping status, the stay, the room list, a new request or a new booking in that room. Filters: all, to clean, free, occupied, out of order.
+- Planning: right click a booking for open, check-in or check-out, edit, room move, print; right click an empty day for a new booking there.
+- Price list, SIBA: secondary actions (Excel export and import, XML file, mark as sent, SIBA portal) moved into "Mais".
+
+Pages
+- Settings: a left menu in four groups, one section at a time (a drop-down list on a phone). "Reception and email" is split into Reception hours, Email and Booking platforms. Kiosk options have their own section (they were spread over Hotel and Payments). VAT and tourist tax, and the hotel terms, have their own sections.
+- Reports: a left menu (Overview, Revenue, Sources and guests, Money and debts, Duties, Damage, Deleted bookings) instead of one long page. Dates only show for a custom period and load by themselves.
+- Doors: "Verificar fechaduras" moved into the Fechaduras tab, where the results are.
+- Bookings: quick views (all, arriving today, in house, leaving today) and the no-show status in the filter.
+- Price list: search and "show inactive".
+- Action log: readable action names, search and a filter by person.
+- The screen behind a booking window is drawn again when the window closes after a change.
+
+Fixes
+- A booking in Deleted could still take charges, payments, keys and status changes. It is now read only until restored.
+- SIBA: "XML file" with nothing ticked made an empty file. It now takes every pending bulletin.
+- A room with its own equipment list showed the box unticked, and there was no way back to the room type's list.
+- About 30 error messages showed a code instead of words. A wrong number in Settings now names the field as the screen shows it and puts the cursor there.
+- Phone: the "Mais" button at the bottom had no text; the Today figures are two by two; booking dates fit the screen.
+
 ## V0.2.3 – Delete bookings with manager approval
 
 Install: UPDATE zip over V0.2.0, V0.2.1 or V0.2.2, or the Setup file.

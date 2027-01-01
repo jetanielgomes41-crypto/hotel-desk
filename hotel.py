@@ -17,7 +17,7 @@ import webbrowser
 from datetime import date, datetime, timedelta
 from functools import wraps
 
-from flask import (Flask, Response, abort, g, jsonify, make_response, redirect, render_template, request,
+from flask import (Flask, Response, abort, g, jsonify, redirect, render_template, request,
                    send_file, session)
 
 import core
@@ -29,7 +29,7 @@ import payments
 import siba
 import emrtd
 
-APP_VERSION = "0.2.3"
+APP_VERSION = "0.3.0"
 
 app = Flask(__name__, template_folder=os.path.join(core.RES_DIR, "templates"), static_folder=None)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict", MAX_CONTENT_LENGTH=40 * 1024 * 1024,
@@ -140,7 +140,16 @@ def gate():
     if not is_local() and not core.get_settings().get("lan_enabled", True):
         return err("lan_off", 403)
     g.user = current_user()
+    m = _STAY_ACTION.match(p)
+    if m and request.method in ("POST", "DELETE") and m.group(2) not in ("delete", "restore", "purge"):
+        with core.db() as con:
+            row = con.execute("SELECT status FROM stays WHERE id=?", (int(m.group(1)),)).fetchone()
+        if row and row[0] == "deleted":
+            return err("stay_deleted", 409)        # a booking in the bin is read only: restore it first
     return None
+
+
+_STAY_ACTION = re.compile(r"^/api/stays/(\d+)/([a-z_]+)")
 
 
 def staff(min_role="reception"):
@@ -625,6 +634,7 @@ def rooms():
             r["next"] = core.one(con.execute("""SELECT s.id, s.code, s.arrival, s.departure FROM stays s
                     WHERE s.room_id=? AND s.status='booked' AND s.departure > ? ORDER BY s.arrival LIMIT 1""", (r["id"], today)))
             r["items"] = room_standard_items(con, r)
+            r["own_items"] = bool(con.execute("SELECT 1 FROM room_items WHERE room_id=? LIMIT 1", (r["id"],)).fetchone())
             r["open_requests"] = con.execute("SELECT COUNT(*) FROM requests WHERE room_id=? AND status='open'",
                                              (r["id"],)).fetchone()[0]
     return jsonify(rooms=rs, types=types)
@@ -961,7 +971,7 @@ def _stay_save():
     payments.refuse_card_numbers(b.get("notes"))
     with core.db(True) as con:
         st = get_stay(con, b["id"]) if b.get("id") else None
-        if st and st["status"] in ("out", "cancelled", "noshow"):
+        if st and st["status"] in ("out", "cancelled", "noshow", "deleted"):
             raise Problem("stay_closed")
         if st and st["status"] == "in" and st["arrival"] != arrival:
             raise Problem("arrival_fixed_after_checkin")
@@ -1266,7 +1276,7 @@ def payment_add(sid):
     amount = core.cents(b.get("amount"))
     l4 = payments.last4(b.get("card_last4"))
     with core.db(True) as con:
-        st = get_stay(con, sid)
+        get_stay(con, sid)
         if kind in ("capture", "release"):
             pa = core.one(con.execute("SELECT * FROM payments WHERE id=? AND stay_id=? AND kind='preauth'", (b.get("preauth_id"), sid)))
             if not pa or pa["status"] != "held":
@@ -2205,6 +2215,9 @@ def siba_list():
 
 def _siba_batch(con, ids):
     entries, bad = [], []
+    if not ids:              # nothing ticked: every bulletin still to send
+        ids = [r[0] for r in con.execute("""SELECT si.id FROM siba si JOIN stays s ON s.id=si.stay_id
+                                             WHERE si.status IN ('pending', 'error') AND s.status NOT IN ('cancelled', 'noshow', 'deleted')""")]
     for sid_ in ids:
         row = core.one(con.execute("SELECT * FROM siba WHERE id=?", (sid_,)))
         if not row:
@@ -2585,7 +2598,6 @@ def receipt_mail(con, s, st):
     if not main or not main.get("email") or not mailer.configured(s) or not s.get("email_receipts", True):
         return None
     lines = core.rows(con.execute("SELECT * FROM charges WHERE stay_id=? AND voided IS NULL ORDER BY day, id", (st["id"],)))
-    pays = core.rows(con.execute("SELECT * FROM payments WHERE stay_id=? AND status='done' ORDER BY id", (st["id"],)))
     bal = payments.balance(con, st["id"])
     hotel = s.get("hotel_name") or "Hotel"
     txt = [f"{hotel}", f"{st['code']} · {st['arrival']} → {st['departure']}", ""]
@@ -3294,7 +3306,6 @@ def reveal(path):
 def backup_now(s=None):
     """A copy of the database (consistent even while in use) and of the guest files, in the folder set in Settings.
     Keeps the last N copies. The copy holds personal data: the folder must be on an encrypted drive."""
-    import shutil
     import zipfile
     s = s or core.get_settings()
     folder = (s.get("backup_dir") or "").strip()

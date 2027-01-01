@@ -90,7 +90,8 @@ body.phone .side .brand, body.phone .side .foot { display: none; }
 body.phone .side button { flex: 1; justify-content: center; min-height: 52px; font-size: 0.867rem; padding: 4px; }
 body.phone .side button.on { box-shadow: inset 0 3px 0 var(--red); }
 body.phone .main { padding: 12px 12px 90px; }
-body.phone .g2, body.phone .g3, body.phone .g4 { grid-template-columns: 1fr; }
+body.phone .g2, body.phone .g3 { grid-template-columns: 1fr; }
+body.phone .g4 { grid-template-columns: 1fr 1fr; }  /* figures two by two on a phone */
 body.phone input, body.phone select, body.phone button { min-height: var(--tap); }
 body.phone .rooms { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
 @media (max-width: 760px) { .g3, .g4 { grid-template-columns: 1fr 1fr; } }
@@ -216,3 +217,52 @@ body.kiosk .kbig.kpay button { min-height: 110px; font-size: 1.6rem; white-space
 .kline > span:first-child { white-space: normal; overflow-wrap: break-word; }
 .kline > span:last-child { white-space: nowrap; text-align: right; }
 button.ghost.danger { background: transparent; color: #FF0000; border-color: #FF0000; }
+
+/* V0.3.0 menus (as in Production Studio): a "More" button or a right click opens one list; submenus open in place */
+.hdmenu { position: fixed; z-index: 90; background: #000; border: 1px solid var(--shadow); border-radius: 10px; min-width: 220px; max-width: min(360px, 92vw);
+  padding: 4px 0; box-shadow: 0 8px 24px #000; overflow-y: auto; }
+.hdmenu .mi { padding: 8px 16px; cursor: pointer; white-space: nowrap; display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.hdmenu .mi:hover { background: #1c0606; }
+.hdmenu .mi.dis { opacity: .35; cursor: default; background: none; }
+.hdmenu .mi.danger { color: var(--red); }
+.hdmenu .mi.sub { font-weight: 700; justify-content: space-between; }
+.hdmenu .subbox { margin-left: 10px; border-left: 2px solid var(--red); }
+.hdmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+.hdmenu .mh { padding: 6px 16px 2px; font-size: 0.733rem; color: var(--shadow); text-transform: uppercase; letter-spacing: .06em; }
+body.phone .hdmenu .mi { min-height: 46px; font-size: 1.05rem; }
+button.more::after { content: "▾"; font-size: .8em; color: var(--glacier); }
+[data-menu], .room, .pb, tr.click, .taskrow { -webkit-touch-callout: none; }
+
+/* left menu for pages with many sections (Settings, Reports) */
+.sidegrid { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; align-items: start; margin-top: 12px; }
+.sidenav { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; }
+.sidenav .sg { font-size: 0.733rem; color: var(--shadow); text-transform: uppercase; letter-spacing: .06em; padding: 12px 12px 4px; }
+.sidenav .sg:first-child { padding-top: 0; }
+.sidenav button { background: none; border: 0; border-left: 3px solid transparent; border-radius: 0; color: var(--glacier); justify-content: flex-start;
+  text-align: left; padding: 8px 12px; min-height: 34px; width: 100%; }
+.sidenav button:hover { color: #fff; } .sidenav button.on { color: #fff; border-left-color: var(--red); background: #0f0f0f; }
+.sidenav button .pill { margin-left: auto; }
+body.phone .sidegrid, .sidegrid.narrow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+body.phone .sidenav { position: static; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+body.phone .sidenav .sg { display: none; }
+body.phone .sidenav button { border: 1px solid var(--shadow); border-radius: 99px; width: auto; min-height: 40px; }
+body.phone .sidenav button.on { border-color: var(--red); }
+.pagehead { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pagehead > .row { flex-wrap: nowrap; }
+body.phone .pagehead > .row { flex-wrap: wrap; }
+.filterbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+.filterbar .seg button { border-radius: 0; margin: 0; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; border-right-width: 0; }
+.seg button:first-child { border-radius: 8px 0 0 8px; } .seg button:last-child { border-radius: 0 8px 8px 0; border-right-width: 1px; }
+.seg button.on { background: #1c1c1c; border-color: var(--red); color: #fff; }
+.sideselect { display: none; }
+body.phone .sidenav.long .sideselect { display: block; }
+body.phone .sidenav.long button { display: none; }
+body.phone .seg { flex-wrap: wrap; gap: 6px; }
+body.phone .seg button, body.phone .seg button:first-child, body.phone .seg button:last-child { border-radius: 99px; border-right-width: 1px; }
+body.phone .filterbar > input, body.phone .filterbar > select { max-width: none !important; }
+.ph-only { display: none; }
+body.phone .ph-only { display: inline; }
+body.phone .staytbl td.dt { display: none; }
+body.phone .sidegrid:has(.sidenav.long) #set_title { display: none; }

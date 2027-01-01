@@ -687,6 +687,35 @@ def test_delete_booking_needs_manager(desk, monkeypatch):
     hotel._APPROVAL_FAILS.clear()
 
 
+def test_deleted_booking_is_read_only_and_siba_without_ticks(desk):
+    a, d = (TODAY + timedelta(days=80)).isoformat(), (TODAY + timedelta(days=82)).isoformat()
+    sid = post(desk, "/api/stays", {"arrival": a, "departure": d, "guest": {"first_name": "Só", "last_name": "Leitura"}}).json["id"]
+    assert post(desk, f"/api/stays/{sid}/delete", {"reason_kind": "test"}).status_code == 200
+    for url, b in ((f"/api/stays/{sid}/charges", {"description": "Água", "qty": 1, "price": "2"}),
+                   (f"/api/stays/{sid}/payments", {"kind": "payment", "method": "cash", "amount": "10"}),
+                   (f"/api/stays/{sid}/status", {"status": "cancelled"}), (f"/api/stays/{sid}/key", {})):
+        r = post(desk, url, b)
+        assert r.status_code == 409 and r.json["error"] == "stay_deleted", (url, r.json)
+    r = post(desk, "/api/stays", {"id": sid, "arrival": a, "departure": d})
+    assert r.json["error"] == "stay_closed"
+    assert post(desk, f"/api/stays/{sid}/restore").status_code == 200
+    assert post(desk, f"/api/stays/{sid}/charges", {"description": "Água", "qty": 1, "price": "2"}).status_code == 200
+    # SIBA with nothing ticked takes every pending bulletin (or says there is nothing)
+    r = post(desk, "/api/siba/file", {"ids": []})
+    assert r.status_code in (200, 400) and (r.status_code == 200 or r.json["error"] in ("siba_data_missing", "nothing_selected"))
+
+
+def test_room_own_list_flag_and_back_to_type_list(desk):
+    rooms = desk.get("/api/rooms").json["rooms"]
+    r0 = rooms[0]
+    assert r0["own_items"] is False
+    cat = desk.get("/api/catalog").json["items"][0]["id"]
+    post(desk, "/api/rooms", {"id": r0["id"], "number": r0["number"], "type_id": r0["type_id"], "items": [{"catalog_id": cat, "qty": 3}]})
+    assert next(x for x in desk.get("/api/rooms").json["rooms"] if x["id"] == r0["id"])["own_items"] is True
+    post(desk, "/api/rooms", {"id": r0["id"], "number": r0["number"], "type_id": r0["type_id"], "items": []})
+    assert next(x for x in desk.get("/api/rooms").json["rooms"] if x["id"] == r0["id"])["own_items"] is False
+
+
 def test_restore_backup(desk, tmp_path):
     import io, os, zipfile
     post(desk, "/api/settings", {"backup_dir": str(tmp_path)})
